@@ -1,0 +1,2187 @@
+diff --git a/Documentation/fb/fbcondecor.rst b/Documentation/fb/fbcondecor.rst
+new file mode 100644
+index 000000000..a25420846
+--- /dev/null
++++ b/Documentation/fb/fbcondecor.rst
+@@ -0,0 +1,178 @@
++==========
++Fbcondecor
++==========
++
++What is it?
++===========
++
++The framebuffer decorations are a kernel feature which allows displaying a
++background picture on selected consoles and adjust margins when text is
++displayed.
++
++What do I need to get it to work?
++=================================
++
++To get fbcondecor up-and-running and actually doing something you will have
++to:
++
++1. Build your kernel with the FBCONDECOR option enabled.
++2. Get a copy of fbcondecorctl [#f1]_ or a similar program.
++3. Follow the instructions for fbcondecorctl.
++
++.. [#f1] https://github.com/nytelytee/fbcondecorctl
++
++The information below is mostly technical stuff. There's probably no need to
++read it unless you plan to develop a userspace program like fbcondecorctl.
++
++The fbcondecor ioctl
++====================
++
++The fbcondecor ioctl defines a communication interface between the kernel and
++the userspace control program.
++
++The kernel side is responsible for:
++
++- rendering console text, using an image as a background (instead of a
++  standard solid color fbcon uses) or margins
++- accepting commands from the user via the ioctl on the fbcondecor device
++
++The userspace program simply sends an image or margins to the kernel through
++the ioctl.
++
++The userspace program defines the following header::
++
++  #ifndef _UAPI_LINUX_FBCONDECOR_H
++  #define _UAPI_LINUX_FBCONDECOR_H
++  
++  #include <linux/types.h>
++  #include <linux/fb.h>
++  
++  // Geometry
++  struct fbcondecor_geometry {
++  	__u16 offset_x, offset_y; /* Top left corner  */
++  	__u16 width, height;      /* Width and height of the text field */
++  };
++  
++  // The command that is sent to the ioctl
++  // get/set_image is a raw buffer of size 4*fb_width*fb_height,
++  // when setting, the image is in the framebuffer's native format
++  struct fbcondecor_command
++  {
++  	__u16 flag;         /* The type of the pointer for a command */
++  	__u16 vc;           /* The console to target with the ioctl */
++  	__u32 pad;
++  	__u64 get_geometry; /* Pointer to buffer, or NULL if not getting */
++  	__u64 set_geometry; /* Pointer to geometry, or NULL if turning off */
++  	__u64 get_image;    /* Pointer to buffer, or NULL if not getting */
++  	__u64 set_image;    /* Pointer to image, or NULL if turning off */
++  };
++  
++  #define FBIO_CONDECOR _IOWR('F', 0x19, struct fbcondecor_command)
++  
++  // Flag to send to the ioctl
++  #define FBCONDECOR_COMMAND_FLAG_QUERY 0
++  #define FBCONDECOR_COMMAND_FLAG_GET_GEOMETRY 1
++  #define FBCONDECOR_COMMAND_FLAG_GET_IMAGE 2
++  #define FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY 4
++  #define FBCONDECOR_COMMAND_FLAG_SET_IMAGE 8
++  
++  // Flags for the response from the ioctl
++  #define FBCONDECOR_STATE_FLAG_GEOMETRY 1
++  #define FBCONDECOR_STATE_FLAG_IMAGE 2
++  #define FBCONDECOR_STATE_FLAG_VC_ROTATION_LOW 4 
++  #define FBCONDECOR_STATE_FLAG_VC_ROTATION_HIGH 8
++        
++  // Utilities for interfacing with the state flags
++  #define FBCONDECOR_STATE_HAS_GEOMETRY(state) (\
++        (state) & FBCONDECOR_STATE_FLAG_GEOMETRY\
++  )
++  
++  #define FBCONDECOR_STATE_HAS_IMAGE(state) (\
++        (state) & FBCONDECOR_STATE_FLAG_IMAGE\
++  )
++  
++  #define FBCONDECOR_STATE_HAS_SWAPPED_DIMENSIONS(state) (\
++        (state) & FBCONDECOR_STATE_FLAG_VC_ROTATION_LOW\
++  )
++  
++  #define FBCONDECOR_ROTATION_SHIFT 2
++  
++  #define FBCONDECOR_STATE_GET_ROTATION(state) (\
++        (\
++        	(state) & (\
++        		FBCONDECOR_STATE_FLAG_VC_ROTATION_LOW |\
++        		FBCONDECOR_STATE_FLAG_VC_ROTATION_HIGH\
++        	)\
++        ) >> FBCONDECOR_ROTATION_SHIFT\
++  )
++  
++  #endif
++
++The FBIO_CONDECOR ioctl takes an ``fbcondecor_command`` and acts the following
++way:
++
++1.  If fbcondecor is not initialized, ``-EINVAL`` is returned.
++2.  If the ``fbcondecor_command`` copy from user fails,
++    ``-EFAULT`` is returned.
++3.  If pad is non-zero, ``-EINVAL`` is returned.
++4.  If the vc passed is not allocated, ``-EINVAL`` is returned.
++5.  The console is locked (if any errors occur, it is unlocked prior to
++    returning).
++6.  If the framebuffer dimensions would cause an overflow
++    when multiplying ``4*width*height`` to calculate the image buffer size,
++    ``-EINVAL`` is returned.
++7.  If ``flag & FBCONDECOR_COMMAND_FLAG_GET_GEOMETRY``, but ``get_geometry`` is
++    ``NULL``,
++    ``-EINVAL`` is returned.
++8.  If ``flag & FBCONDECOR_COMMAND_FLAG_GET_IMAGE``, but ``get_image`` is
++    ``NULL``, ``-EINVAL`` is returned.
++9.  The current state of the console decorations is saved; this is what will
++    be returned in case of no errors; it is a combination of the macros
++    prefixed with ``FBCONDECOR_STATE_FLAG_`` above. Note that this also
++    encodes the rotation of the virtual console.
++10. If ``flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY``, new memory is allocated
++    if the provided geometry is not ``NULL``. If the copy from userspace fails,
++    ``-EFAULT`` is returned. If the geometry passed does not
++    fit inside of the framebuffer, ``-EINVAL`` is returned.
++11. If ``flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE``, new memory is allocated if
++    the provided image is not ``NULL``. If the copy from userspace fails,
++    ``-EFAULT`` is returned.
++12. If ``flag & FBCONDECOR_COMMAND_FLAG_GET_GEOMETRY`` and the old geometry is
++    not ``NULL``, the old geometry is copied to ``get_geometry``.
++    If this fails, ``-EFAULT`` is returned.
++13. If ``flag & FBCONDECOR_COMMAND_FLAG_GET_IMAGE`` and the old image is not
++    ``NULL``, the old image is copied to ``get_image``.
++    If this fails, ``-EFAULT`` is returned.
++14. If ``flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY``, the geometry on the vc
++    is set to the provided ``set_geometry`` (or removed if ``NULL`` was
++    provided). The console is also resized accordingly.
++15. If ``flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE``, the image on the vc is
++    set to the provided ``set_image`` (or removed if ``NULL`` was
++    provided).
++16. If the targeted vc is the currently active one, the screen is redrawn.
++17. The console is unlocked.
++18. The previous state (from step 9) is returned.
++
++You may notice that, if you have a ``GET`` flag set, but the state you
++are getting is ``NULL``, your buffer will remain unchanged. You have to
++check the return value of the ioctl to know if you received any data.
++
++Also notice that if you need to set both the geometry and the image at once,
++you should do so, because that triggers only one screen redraw, as opposed
++to setting them separately.
++
++Credit
++======
++
++Original 'bootsplash' project & implementation by:
++  Volker Poplawski <volker@poplawski.de>,
++  Stefan Reinauer <stepan@suse.de>,
++  Steffen Winterfeldt <snwint@suse.de>,
++  Michael Schroeder <mls@suse.de>,
++  Ken Wimer <wimer@suse.de>.
++
++Fbcondecor, fbcondecor protocol design, old implementation & docs by:
++  Michal Januszewski <michalj+fbcondecor@gmail.com>
++
++Fbcondecor, fbcondecorctl, parts of the new implementation & docs by:
++  NyteLyte <nytelyte@tuta.io>
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 0841ea851..fe247ebf8 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -24,6 +24,10 @@ obj-y				+= pci/
+ 
+ obj-$(CONFIG_PARISC)		+= parisc/
+ obj-$(CONFIG_RAPIDIO)		+= rapidio/
++# tty/ comes before char/ so that the VT console is the boot-time
++# default.
++obj-y				+= tty/
++obj-y				+= char/
+ obj-y				+= video/
+ obj-y				+= idle/
+ 
+@@ -56,11 +60,6 @@ obj-$(CONFIG_REGULATOR)		+= regulator/
+ # reset controllers early, since gpu drivers might rely on them to initialize
+ obj-$(CONFIG_RESET_CONTROLLER)	+= reset/
+ 
+-# tty/ comes before char/ so that the VT console is the boot-time
+-# default.
+-obj-y				+= tty/
+-obj-y				+= char/
+-
+ # iommu/ comes before gpu as gpu are using iommu controllers
+ obj-y				+= iommu/
+ 
+diff --git a/drivers/video/fbdev/core/Kconfig b/drivers/video/fbdev/core/Kconfig
+index 8d1993e0b..00d3d1b23 100644
+--- a/drivers/video/fbdev/core/Kconfig
++++ b/drivers/video/fbdev/core/Kconfig
+@@ -205,3 +205,15 @@ config FB_TILEBLITTING
+ 
+ 	  This is particularly important to one driver, matroxfb.  If
+ 	  unsure, say N.
++
++config FBCONDECOR
++	bool "Support for the Framebuffer Console Decorations"
++	depends on FRAMEBUFFER_CONSOLE=y && !FB_TILEBLITTING
++	default n
++	help
++	  This option enables support for framebuffer console decorations which
++	  makes it possible to display images in the background of the system
++	  consoles. Refer to Documentation/fb/fbcondecor.txt for more
++	  information.
++
++	  If unsure, say N.
+diff --git a/drivers/video/fbdev/core/Makefile b/drivers/video/fbdev/core/Makefile
+index d15974759..dde792fdf 100644
+--- a/drivers/video/fbdev/core/Makefile
++++ b/drivers/video/fbdev/core/Makefile
+@@ -35,3 +35,4 @@ obj-$(CONFIG_FB_SYS_IMAGEBLIT) += sysimgblt.o
+ obj-$(CONFIG_FB_SYSMEM_FOPS)   += fb_sys_fops.o
+ obj-$(CONFIG_FB_SVGALIB)       += svgalib.o
+ obj-$(CONFIG_FB_DDC)           += fb_ddc.o
++obj-$(CONFIG_FBCONDECOR)       += fbcondecor.o cfbcondecor.o
+diff --git a/drivers/video/fbdev/core/bitblit.c b/drivers/video/fbdev/core/bitblit.c
+index 323a9e79a..7d4873f2e 100644
+--- a/drivers/video/fbdev/core/bitblit.c
++++ b/drivers/video/fbdev/core/bitblit.c
+@@ -18,6 +18,7 @@
+ #include <linux/console.h>
+ #include <asm/types.h>
+ #include "fbcon.h"
++#include "fbcondecor.h"
+ #include "fbcon_rotate.h"
+ 
+ /*
+@@ -46,12 +47,39 @@ static void update_attr(u8 *dst, const u8 *src, int attribute, struct vc_data *v
+ static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ 		      int sx, int dy, int dx, int height, int width)
+ {
++	// NyteLyte:
++	// Not sure why *this* doesn't break, but bit_clear does.
++	// Using bit_bmove in case of no image seems to work fine.
++	// In the rotated versions of fbcon, I call fbcondecor_bmove_redraw
++	// regardless of whether there's a picture or not.
++	// This is not necessary to do. I was just too lazy to figure out
++	// the right place to add the offsets. I will probably revisit this
++	// to fix that, because it is sort of a performance issue.
++	// Fbcondecor does character rendering in a loop, meanwhile this
++	// just copies an area of the screen to a different location, so it is
++	// definitely faster and I should prefer to do this instead if I can.
++	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_image) {
++		if (height == 1 && dy == sy) {
++			/* must use slower redraw bmove to keep background pic intact */
++			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
++		}
++		// NyteLyte:
++		// I have actually never been able to reproduce a case where height is > 1
++		// I am not really sure how to, so it shouldn't matter for scrolling, I think.
++		// I am putting this return here just in case, since I have no idea what can happen
++		// in this scenario, there could be an out of bounds write for all I know, so I am
++		// just going to hard return on it. Better some messed up visuals than unknown
++		// behavior. I doubt it would do anything serious besides messing up the background
++		// though. If someone knows how to actually get a multiline bmove call, let me
++		// know.
++		return;
++	}
+ 	struct fb_copyarea area;
+ 
+-	area.sx = sx * vc->vc_font.width;
+-	area.sy = sy * vc->vc_font.height;
+-	area.dx = dx * vc->vc_font.width;
+-	area.dy = dy * vc->vc_font.height;
++	area.sx = sx * vc->vc_font.width + fbcondecor_offset_x(vc);
++	area.sy = sy * vc->vc_font.height + fbcondecor_offset_y(vc);
++	area.dx = dx * vc->vc_font.width + fbcondecor_offset_x(vc);
++	area.dy = dy * vc->vc_font.height + fbcondecor_offset_y(vc);
+ 	area.height = height * vc->vc_font.height;
+ 	area.width = width * vc->vc_font.width;
+ 
+@@ -60,7 +88,19 @@ static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ 
+ static void bit_clear(struct vc_data *vc, struct fb_info *info, int sy,
+ 		      int sx, int height, int width, int fg, int bg)
+-{
++{	
++	// NyteLyte:
++	// TODO: For some reason, when I attempt to optimize by using the standard bit_clear
++	//       if there is no image (along with adding the vc's offsets to dx and dy in the
++	//       region, the last line of the console freezes when we scroll; this makes no
++	//       sense to me, because fbcondecor_fill seems to pretty much be doing the exact
++	//       same thing, just manually in a loop for each pixel.
++	//       The behavior should be the exact same; the rectangle filled is the exact same,
++	//       at least I think so.
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear(vc, info, sy, sx, height, width, fg, bg);
++		return;
++	}
+ 	struct fb_fillrect region;
+ 
+ 	region.color = bg;
+@@ -151,6 +191,13 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
+ 		      const unsigned short *s, int count, int yy, int xx,
+ 		      int fg, int bg)
+ {
++	// TODO: Test the regular bit_putcs if there is no background image
++	//       Make sure to adjust offsets for the margins though.
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_putcs(vc, info, s, count, yy, xx, fg, bg);
++		return;
++	}
++
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_image image;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -231,6 +278,17 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
+ static void bit_clear_margins(struct vc_data *vc, struct fb_info *info,
+ 			      int color, int bottom_only)
+ {
++	// Normally, there could not be any top or left margins,
++	// but with fbcondecor, there now may be, so we will always
++	// call fbcondecor's version.
++	// TODO: Add logic to handle the no-image case with
++	//       fbops. I assume that this will then have the same
++	//       issue that bit_clear has for whatever reason, so
++	//       I need to solve that at some point too.
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear_margins(vc, info, color, bottom_only);
++		return;
++	}
+ 	unsigned int cw = vc->vc_font.width;
+ 	unsigned int ch = vc->vc_font.height;
+ 	unsigned int rw = info->var.xres - (vc->vc_cols*cw);
+@@ -366,15 +424,32 @@ static void bit_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
+ 	cursor.image.depth = 1;
+ 	cursor.rop = ROP_XOR;
+ 
+-	if (info->fbops->fb_cursor)
+-		err = info->fbops->fb_cursor(info, &cursor);
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_cursor(info, &cursor);
++	} else {
++		if (info->fbops->fb_cursor)
++			err = info->fbops->fb_cursor(info, &cursor);
+ 
+-	if (err)
+-		soft_cursor(info, &cursor);
++		if (err)
++			soft_cursor(info, &cursor);
++	}
+ 
+ 	par->cursor_reset = 0;
+ }
+ 
++// NyteLyte:
++// Exposing this in the header instead of "bit_cursor" since that
++// may be a bit more common of a name. I am doing it like this because
++// even in the case of a rotated console, fbcondecor needs the original
++// bit_cursor to be called instead of the ones specialized for rotated
++// displays. It does its own coordinate transormations to account for the
++// rotations, since that was easier to implement.
++void fbcondecor_unrotated_bit_cursor(
++	struct vc_data *vc, struct fb_info *info, bool enable, int fg, int bg
++) {
++	bit_cursor(vc, info, enable, fg, bg);
++}
++
+ static int bit_update_start(struct fb_info *info)
+ {
+ 	struct fbcon_par *par = info->fbcon_par;
+diff --git a/drivers/video/fbdev/core/cfbcondecor.c b/drivers/video/fbdev/core/cfbcondecor.c
+new file mode 100644
+index 000000000..92489d745
+--- /dev/null
++++ b/drivers/video/fbdev/core/cfbcondecor.c
+@@ -0,0 +1,594 @@
++/*
++ *  linux/drivers/video/fbdev/core/cfbcondecor.c -- Framebuffer decor render
++ *                                                  functions
++ *
++ *  Copyright (C) 2004 Michal Januszewski <michalj+fbcondecor@gmail.com>
++ *  Copyright (C) 2026-2026 NyteLyte <nytelyte@tuta.io>
++ *
++ *  Original code based upon "Bootdecor" (C) 2001-2003
++ *       Volker Poplawski <volker@poplawski.de>,
++ *       Stefan Reinauer <stepan@suse.de>,
++ *       Steffen Winterfeldt <snwint@suse.de>,
++ *       Michael Schroeder <mls@suse.de>,
++ *       Ken Wimer <wimer@suse.de>.
++ *
++ *  This file is subject to the terms and conditions of the GNU General Public
++ *  License.  See the file COPYING in the main directory of this archive for
++ *  more details.
++ */
++#include <linux/module.h>
++#include <linux/types.h>
++#include <linux/fb.h>
++#include <linux/selection.h>
++#include <linux/slab.h>
++#include <linux/vt_kern.h>
++#include <asm/irq.h>
++
++#include "fbcon.h"
++#include "fbcondecor.h"
++
++struct screen_draw_info {
++	int start_position;
++	int next_pixel_offset;
++	int next_line_offset;
++};
++
++static inline struct screen_draw_info get_draw_info(
++	int rotation,
++	int resolution_x, int resolution_y,
++	int offset_x, int offset_y,
++	int bytes_per_pixel, int bytes_per_line
++) {
++	switch (rotation) {
++		case FB_ROTATE_CW:
++			// Top right corner is (0 lines, xres-1 pixels).
++			// x offset translates to a positive offset in lines.
++			// y offset translates to a negative offset in pixels.
++			return (struct screen_draw_info){
++				.start_position = (
++					0*bytes_per_line +
++					(resolution_x - 1)*bytes_per_pixel +
++					offset_x*bytes_per_line +
++					-offset_y*bytes_per_pixel
++				),
++				.next_pixel_offset = bytes_per_line,
++				.next_line_offset = -bytes_per_pixel
++
++			};
++		case FB_ROTATE_UD:
++			// Bottom right corner is (yres-1 lines, xres-1 pixels)
++			// x offset translates to a negative offset in pixels.
++			// y offset translates to a negative offset in lines.
++			return (struct screen_draw_info){
++				.start_position = (
++					(resolution_y - 1)*bytes_per_line +
++					(resolution_x - 1)*bytes_per_pixel +
++					-offset_x*bytes_per_pixel +
++					-offset_y*bytes_per_line
++				),
++				.next_pixel_offset = -bytes_per_pixel,
++				.next_line_offset = -bytes_per_line
++			};
++		case FB_ROTATE_CCW:
++			// Bottom left corner is (yres-1 lines, 0 pixels).
++			// x offset translates to a negative offset in lines.
++			// y offset translates to a positive offset in pixels.
++			return (struct screen_draw_info) {
++				.start_position = (
++					(resolution_y - 1)*bytes_per_line +
++					0*bytes_per_pixel +
++					-offset_x*bytes_per_line +
++					offset_y*bytes_per_pixel
++				),
++				.next_pixel_offset = -bytes_per_line,
++				.next_line_offset = bytes_per_pixel
++			};
++		case FB_ROTATE_UR:
++		default:
++			// Top left corner is (0 lines, 0 pixels).
++			// x offset translates to a positive offset in pixels.
++			// y offset translates to a positive offset in lines.
++			return (struct screen_draw_info) {
++				.start_position = (
++					0*bytes_per_line +
++					0*bytes_per_pixel +
++					offset_x*bytes_per_pixel +
++					offset_y*bytes_per_line
++				),
++				.next_pixel_offset = bytes_per_pixel,
++				.next_line_offset = bytes_per_line
++			};
++	}
++
++}
++
++// Fill destination from source
++// This does double duty to fill a region of the screen
++// both with a color and the background image, depending
++// on the source_info; to fill with an unchanging color,
++// you'd pass a zeroed struct for source_info, otherwise
++// you'd pass an image buffer and the info necessary tož
++// walk along it.
++static inline void fbcondecor_fill_block(
++	u8 *destination, struct screen_draw_info destination_info,
++	u8 *source, struct screen_draw_info source_info,
++	int area_height, int area_width
++) {
++
++	destination += destination_info.start_position;
++	source += source_info.start_position;
++
++	while (area_height-- > 0) {
++		u8 *destination_line = destination;
++		u8 *source_line = source;
++
++		for (int i = 0; i < area_width; i++) {
++			fb_writel(*(u32*)source_line, (u32*)destination_line);
++			source_line += source_info.next_pixel_offset;
++			destination_line += destination_info.next_pixel_offset;
++		}
++
++		source += source_info.next_line_offset;
++		destination += destination_info.next_line_offset;
++	}
++}
++
++// Fill destination from source or a color, depending on
++// whether a mask (character) is high or low. This is used
++// to render a character, and does similar double duty with
++// regards to source_info like fbcondecor_fill_block
++static inline void fbcondecor_fill_character(
++	u8 *destination, struct screen_draw_info destination_info,
++	u8 *source, struct screen_draw_info source_info,
++	u8* character, int character_height, int character_width,
++	u32 foreground_color
++) {
++	destination += destination_info.start_position;
++	source += source_info.start_position;
++
++	u8 current_character_part;
++	while (character_height-- > 0) {
++		u8 *destination_line = destination;
++		u8 *source_line = source;
++
++		for (int i = 0; i < character_width; i++) {
++			if ((i & 7) == 0)
++				current_character_part = *character++;
++			fb_writel(
++				(
++					(current_character_part & 0b10000000) ?
++					foreground_color :
++					*(u32 *) source_line
++				),
++				(u32*) destination_line
++			);
++			current_character_part <<= 1;
++			source_line += source_info.next_pixel_offset;
++			destination_line += destination_info.next_pixel_offset;
++		}
++
++		source += source_info.next_line_offset;
++		destination += destination_info.next_line_offset;
++	}
++
++}
++
++// Report damage to whatever driver is responsible for drawing.
++// I think this was always necessary, but it only showed up
++// once I updated the patch to 7.3.10. Additionally, the
++// late redraw hack from the previous version of the patch
++// also seems to not be necessary anymore, so I think that
++// it was also caused by the lack of damage reporting.
++static void fbcondecor_flush(struct fb_info *info,
++			     struct screen_draw_info d, int w, int h)
++{
++	long ll = info->fix.line_length;
++	long a, b;
++	struct fb_copyarea area;
++
++	if (w <= 0 || h <= 0)
++		return;
++
++	/* opposite corners of the rectangle, valid for any rotation */
++	a = d.start_position;
++	b = a + (long)(w - 1) * (int)d.next_pixel_offset
++	      + (long)(h - 1) * (int)d.next_line_offset;
++
++	area.sx = area.dx = min(a % ll, b % ll) / 4;
++	area.sy = area.dy = min(a / ll, b / ll);
++	area.width = abs(a % ll - b % ll) / 4 + 1;
++	area.height = abs(a / ll - b / ll) + 1;
++
++	if (info->fbops->fb_damage)
++		info->fbops->fb_damage(info, area.dx, area.dy,
++				       area.width, area.height);
++#ifdef CONFIG_FB_DEFERRED_IO
++	else if (info->fbdefio)
++		// no fb_damage op: a self-copy also marks the area dirty
++		info->fbops->fb_copyarea(info, &area);
++#endif
++}
++
++static void fbcondecor_fill(
++	struct fb_info *info, struct vc_data *vc,
++	int offset_y, int offset_x,
++	int height, int width, int color_index
++) {
++	if (!fbcondecor_initialized_state) return;
++	struct screen_draw_info destination_draw_info = get_draw_info(
++		info->fbcon_par->rotate,
++		info->var.xres, info->var.yres,
++		offset_x, offset_y,
++		4, info->fix.line_length
++	);
++
++	int vc_background_color_index = (vc->vc_def_color >> 4) & 0xf;
++	u32 background_color = fbcondecor_get_color(info, color_index);
++	struct screen_draw_info source_draw_info = {0};
++	u8* source = (u8*) &background_color;
++
++	if (
++		!info->fbcon_par->blank_state &&
++		color_index == vc_background_color_index &&
++		vc->vc_fbcondecor_image
++	) {
++		int image_line_length = FBCON_SWAP(
++			info->fbcon_par->rotate,
++			4*info->var.xres,
++			4*info->var.yres
++		);
++		source = vc->vc_fbcondecor_image;
++		// We always read the source as if it were upright.
++		// This is to make the background image orient itself
++		// the same way the console is oriented.
++		source_draw_info = get_draw_info(
++			FB_ROTATE_UR,
++			// These 2 don't matter for upright.
++			0, 0,
++			offset_x, offset_y,
++			4, image_line_length
++		);
++	}
++
++	fbcondecor_fill_block(
++		info->screen_base, destination_draw_info,
++		source, source_draw_info,
++		height, width
++	);
++	fbcondecor_flush(info, destination_draw_info, width, height);
++}
++
++
++void fbcondecor_putcs(
++	struct vc_data *vc, struct fb_info *info,
++	const u16 *character_source, int character_count,
++	int row, int column,
++	int foreground_color_index,
++	int background_color_index
++) {
++	if (!fbcondecor_initialized_state) return;
++	u16 charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
++	u32 background_color = fbcondecor_get_color(
++		info, background_color_index
++	);
++	u32 foreground_color = fbcondecor_get_color(
++		info, foreground_color_index
++	);
++	u16 character;
++	u8 *character_data;
++	
++	int vc_background_color_index = (vc->vc_def_color >> 4) & 0xf;
++	
++	int offset_x = column * vc->vc_font.width + fbcondecor_offset_x(vc);
++	int offset_y = row * vc->vc_font.height + fbcondecor_offset_y(vc);
++	
++	struct screen_draw_info destination_draw_info = get_draw_info(
++		info->fbcon_par->rotate,
++		info->var.xres, info->var.yres,
++		offset_x, offset_y,
++		4, info->fix.line_length
++	);
++	
++	struct screen_draw_info source_draw_info = {0};
++	u8* source = (u8*) &background_color;
++	if (
++		!info->fbcon_par->blank_state &&
++		background_color_index == vc_background_color_index &&
++		vc->vc_fbcondecor_image
++	) {
++		int image_line_length = FBCON_SWAP(
++			info->fbcon_par->rotate,
++			4*info->var.xres,
++			4*info->var.yres
++		);
++		source = vc->vc_fbcondecor_image;
++		// We always read the source as if it were upright.
++		// This is to make the background image orient itself
++		// the same way the console is oriented.
++		source_draw_info = get_draw_info(
++			FB_ROTATE_UR,
++			// These 2 don't matter for upright.
++			0, 0,
++			offset_x, offset_y,
++			4, image_line_length
++		);
++	}
++	
++	struct screen_draw_info first = destination_draw_info;
++	int total = character_count;
++
++	while (character_count--) {
++		character = scr_readw(character_source++);
++		character_data = vc->vc_font.data + (character & charmask) *
++		                 vc->vc_font.height *
++		                 ((vc->vc_font.width + 7) >> 3);
++		fbcondecor_fill_character(
++			info->screen_base, destination_draw_info,
++			source, source_draw_info,
++			character_data, vc->vc_font.height, vc->vc_font.width,
++			foreground_color
++		);
++		destination_draw_info.start_position += (
++			destination_draw_info.next_pixel_offset *
++			vc->vc_font.width
++		);
++		source_draw_info.start_position += (
++			source_draw_info.next_pixel_offset *
++			vc->vc_font.width
++		);
++	}
++	fbcondecor_flush(info, first, total * vc->vc_font.width,
++			 vc->vc_font.height);
++}
++
++void fbcondecor_cursor(struct fb_info *info, struct fb_cursor *cursor) {
++	if (!fbcondecor_initialized_state) return;
++	int i;
++	unsigned int dsize, s_pitch;
++	struct fbcon_par *ops = info->fbcon_par;
++	struct vc_data *vc;
++
++	// We don't need any cursors while the console is blanked.
++	if (info->state != FBINFO_STATE_RUNNING || ops->blank_state)
++		return;
++
++	vc = vc_cons[ops->currcon].d;
++
++	s_pitch = (cursor->image.width + 7) >> 3;
++	dsize = s_pitch * cursor->image.height;
++	u8* character_data = kmalloc(dsize, GFP_ATOMIC);
++	if (!character_data)
++		return;
++
++	if (cursor->enable) {
++		switch (cursor->rop) {
++		case ROP_XOR:
++			for (i = 0; i < dsize; i++)
++				character_data[i] = (
++					cursor->image.data[i] ^ cursor->mask[i]
++				);
++			break;
++		case ROP_COPY:
++		default:
++			for (i = 0; i < dsize; i++)
++				character_data[i] = (
++					cursor->image.data[i] & cursor->mask[i]
++				);
++			break;
++		}
++	} else
++		memcpy(character_data, cursor->image.data, dsize);
++	
++	int vc_background_color_index = (vc->vc_def_color >> 4) & 0xf;
++	
++	struct screen_draw_info destination_draw_info = get_draw_info(
++		info->fbcon_par->rotate,
++		info->var.xres, info->var.yres,
++		cursor->image.dx + fbcondecor_offset_x(vc),
++		cursor->image.dy + fbcondecor_offset_y(vc),
++		4, info->fix.line_length
++	);
++	
++	struct screen_draw_info source_draw_info = {0};
++	u32 background_color = fbcondecor_get_color(
++		info, cursor->image.bg_color
++	);
++	u8* source = (u8*) &background_color;
++	if (
++		cursor->image.bg_color == vc_background_color_index &&
++		vc->vc_fbcondecor_image
++	) {
++		int image_line_length = FBCON_SWAP(
++			info->fbcon_par->rotate,
++			4*info->var.xres,
++			4*info->var.yres
++		);
++		source = vc->vc_fbcondecor_image;
++		// We always read the source as if it were upright.
++		// This is to make the background image orient itself
++		// the same way the console is oriented.
++		source_draw_info = get_draw_info(
++			FB_ROTATE_UR,
++			// NOTE: These 2 don't matter for upright
++			0, 0,
++			cursor->image.dx + fbcondecor_offset_x(vc),
++			cursor->image.dy + fbcondecor_offset_y(vc),
++			4, image_line_length
++		);
++	}
++
++
++	fbcondecor_fill_character(
++		info->screen_base, destination_draw_info,
++		source, source_draw_info,
++		character_data, cursor->image.height, cursor->image.width,
++		fbcondecor_get_color(info, cursor->image.fg_color)
++	);
++	fbcondecor_flush(info, destination_draw_info,
++			 cursor->image.width, cursor->image.height);
++
++	kfree(character_data);
++}
++
++
++void fbcondecor_clear(
++	struct vc_data *vc, struct fb_info *info,
++	int start_row, int start_column,
++	int span_rows, int span_columns,
++	int foreground_color_index, int background_color_index
++) {
++	if (!fbcondecor_initialized_state) return;
++
++	int offset_y = start_row*vc->vc_font.height + fbcondecor_offset_y(vc);
++	int offset_x = (
++		start_column*vc->vc_font.width + fbcondecor_offset_x(vc)
++	);
++
++	int height = span_rows * vc->vc_font.height;
++	int width = span_columns * vc->vc_font.width;
++
++	fbcondecor_fill(info, vc,
++	                offset_y, offset_x,
++	                height, width, background_color_index);
++}
++
++void fbcondecor_clear_margins(struct vc_data *vc, struct fb_info *info,
++                              int color_index, int bottom_only)
++{
++	if (!fbcondecor_initialized_state) return;
++
++	int xres = FBCON_SWAP(
++		info->fbcon_par->rotate, info->var.xres, info->var.yres
++	);
++	int yres = FBCON_SWAP(
++		info->fbcon_par->rotate, info->var.yres, info->var.xres
++	);
++
++	unsigned int vc_width = vc->vc_cols*vc->vc_font.width;
++	unsigned int vc_height = vc->vc_rows*vc->vc_font.height;
++
++	if (!bottom_only) {
++		// Top margin
++		fbcondecor_fill(
++			info, vc,
++			0, 0,
++			fbcondecor_offset_y(vc), xres,
++			color_index
++		);
++		// Left margin
++		fbcondecor_fill(
++			info, vc,
++			fbcondecor_offset_y(vc), 0,
++			vc_height, fbcondecor_offset_x(vc),
++			color_index
++		);
++		// Right margin
++		fbcondecor_fill(
++			info, vc,
++			fbcondecor_offset_y(vc),
++			fbcondecor_offset_x(vc) + vc_width,
++			vc_height,
++			xres - fbcondecor_offset_x(vc) - vc_width,
++			color_index
++		);
++	}
++	// Bottom margin
++	fbcondecor_fill(
++		info, vc,
++		fbcondecor_offset_y(vc) + vc_height, 0,
++		yres - fbcondecor_offset_y(vc) - vc_height, xres,
++		color_index
++	);
++}
++
++void fbcondecor_bmove_redraw(struct vc_data *vc, struct fb_info *info, int y,
++                             int source_x, int destination_x, int width)
++{
++	if (!fbcondecor_initialized_state) return;
++	u16 *destination = (u16 *) (
++		vc->vc_origin + vc->vc_size_row*y + destination_x*2
++	);
++	u16 *source = destination + (destination_x - source_x);
++	u16 *current_run = destination;
++
++	u16 *line_start = destination;
++	u16 *line_end = destination + width;
++	u16 character;
++	int current_x = destination_x;
++
++	u16 current_attribute = 1;
++	u16 attrmask = vc->vc_hi_font_mask ? 0xfe00 : 0xff00;
++
++	int bgshift = (vc->vc_hi_font_mask) ? 13 : 12;
++	int fgshift = (vc->vc_hi_font_mask) ? 9 : 8;
++
++	do {
++		character = scr_readw(destination);
++		// We send only runs of characters with the same attributes to
++		// putcs.
++		if (current_attribute != (character & attrmask)) {
++			int foreground_color_index = attr_fgcol(
++				fgshift, current_attribute
++			);
++			int background_color_index = attr_bgcol(
++				bgshift, current_attribute
++			);
++			current_attribute = character & attrmask;
++			if (destination > current_run) {
++
++				fbcondecor_putcs(
++					vc, info, current_run,
++					destination - current_run, y,
++					current_x,
++					foreground_color_index,
++					background_color_index
++				);
++				current_x += destination - current_run;
++				current_run = destination;
++			}
++		}
++		// If a character would have been the same anyway,
++		// we don't change it.
++		if (
++			source >= line_start &&
++			source < line_end &&
++			character == scr_readw(source)
++		) {
++			int foreground_color_index = attr_fgcol(
++				fgshift, current_attribute
++			);
++			int background_color_index = attr_bgcol(
++				bgshift, current_attribute
++			);
++			if (destination > current_run) {
++				fbcondecor_putcs(
++					vc, info, current_run,
++					destination - current_run, y,
++					current_x,
++					foreground_color_index,
++					background_color_index
++				);
++				current_x += destination - current_run + 1;
++				current_run = destination + 1;
++			} else {
++				current_x++;
++				current_run++;
++			}
++		}
++		source++;
++		destination++;
++	} while (destination < line_end);
++	if (destination > current_run) {
++		int foreground_color_index = attr_fgcol(
++			fgshift, current_attribute
++		);
++		int background_color_index = attr_bgcol(
++			bgshift, current_attribute
++		);
++		fbcondecor_putcs(
++			vc, info, current_run,
++			destination - current_run, y, current_x,
++			foreground_color_index, background_color_index
++		);
++	}
++}
+diff --git a/drivers/video/fbdev/core/fbcon.c b/drivers/video/fbdev/core/fbcon.c
+index 57ddb9502..b5f5fcbb6 100644
+--- a/drivers/video/fbdev/core/fbcon.c
++++ b/drivers/video/fbdev/core/fbcon.c
+@@ -80,8 +80,10 @@
+ #include <linux/uaccess.h>
+ #include <linux/vga_switcheroo.h>
+ #include <asm/irq.h>
++#include <linux/vmalloc.h>
+ 
+ #include "fbcon.h"
++#include "fbcondecor.h"
+ #include "fbcon_rotate.h"
+ #include "fb_internal.h"
+ 
+@@ -130,6 +132,10 @@ static struct fb_info *fbcon_info_from_console(int console)
+ 	return fbcon_registered_fb[fb];
+ }
+ 
++struct fb_info *fbcondecor_fbcon_info_from_console(int console) {
++	return fbcon_info_from_console(console);
++}
++
+ static int logo_lines;
+ /* logo_shown is an index to vc_cons when >= 0; otherwise follows FBCON_LOGO
+    enums.  */
+@@ -154,6 +160,7 @@ static inline void fbcon_map_override(void)
+ }
+ #endif /* CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY */
+ 
++
+ #ifdef CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
+ static bool deferred_takeover = true;
+ #else
+@@ -253,6 +260,12 @@ static void fbcon_rotate_all(struct fb_info *info, u32 rotate)
+ 
+ 	fbcon_set_all_vcs(info);
+ }
++
++int fbcondecor_fbcon_get_rotation(struct vc_data* vc)
++{
++	if (!vc) return 0;
++	return fb_display[vc->vc_num].con_rotate;
++}
+ #else
+ static inline void fbcon_set_rotation(struct fb_info *info)
+ {
+@@ -270,6 +283,10 @@ static void fbcon_rotate_all(struct fb_info *info, u32 rotate)
+ {
+ 	return;
+ }
++int fbcondecor_fbcon_get_rotation(struct vc_data* vc)
++{
++	return 0;
++}
+ #endif /* CONFIG_FRAMEBUFFER_CONSOLE_ROTATION */
+ 
+ static void fbcon_set_bitops(struct fbcon_par *par)
+@@ -1104,11 +1121,17 @@ static const char *fbcon_startup(void)
+ 		p->fontdata = font->data;
+ 		font_data_get(p->fontdata);
+ 	}
+-
+-	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
+-	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++	
++	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++		cols = vc->vc_fbcondecor_geometry->width;
++		rows = vc->vc_fbcondecor_geometry->height;
++	} else {
++		cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
++		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++	}
+ 	cols /= vc->vc_font.width;
+ 	rows /= vc->vc_font.height;
++
+ 	vc_resize(vc, cols, rows);
+ 
+ 	pr_debug("mode:   %s\n", info->fix.id);
+@@ -1143,7 +1166,7 @@ static void fbcon_init(struct vc_data *vc, bool init)
+ 		logo_shown = FBCON_LOGO_DONTSHOW;
+ 
+ 	if (vc != svc || logo_shown == FBCON_LOGO_DONTSHOW ||
+-	    (info->fix.type == FB_TYPE_TEXT))
++	    (info->fix.type == FB_TYPE_TEXT) || fbcondecor_active(info, vc))
+ 		logo = 0;
+ 
+ 	if (var_to_display(p, &info->var, info))
+@@ -1213,8 +1236,13 @@ static void fbcon_init(struct vc_data *vc, bool init)
+ 
+ 	cols = vc->vc_cols;
+ 	rows = vc->vc_rows;
+-	new_cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
+-	new_rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++		new_cols = vc->vc_fbcondecor_geometry->width;
++		new_rows = vc->vc_fbcondecor_geometry->height;
++	} else {
++		new_cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
++		new_rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++	}
+ 	new_cols /= vc->vc_font.width;
+ 	new_rows /= vc->vc_font.height;
+ 
+@@ -1424,10 +1452,11 @@ static void fbcon_putcs(struct vc_data *vc, const u16 *s, unsigned int count,
+ 	struct fbcon_display *p = &fb_display[vc->vc_num];
+ 	struct fbcon_par *par = info->fbcon_par;
+ 
+-	if (fbcon_is_active(vc, info))
++	if (fbcon_is_active(vc, info)) {
+ 		par->bitops->putcs(vc, info, s, count, real_y(p, ypos), xpos,
+-				   get_fg_color(vc, info, scr_readw(s)),
+-				   get_bg_color(vc, info, scr_readw(s)));
++			   get_fg_color(vc, info, scr_readw(s)),
++			   get_bg_color(vc, info, scr_readw(s)));
++	}
+ }
+ 
+ static void fbcon_clear_margins(struct vc_data *vc, int bottom_only)
+@@ -1435,8 +1464,13 @@ static void fbcon_clear_margins(struct vc_data *vc, int bottom_only)
+ 	struct fb_info *info = fbcon_info_from_console(vc->vc_num);
+ 	struct fbcon_par *par = info->fbcon_par;
+ 
+-	if (fbcon_is_active(vc, info))
++	if (fbcon_is_active(vc, info)) {
+ 		par->bitops->clear_margins(vc, info, margin_color, bottom_only);
++	}
++}
++
++void fbcondecor_fbcon_clear_margins(struct vc_data *vc, int bottom_only) {
++	fbcon_clear_margins(vc, bottom_only);
+ }
+ 
+ static void fbcon_cursor(struct vc_data *vc, bool enable)
+@@ -1522,8 +1556,13 @@ static void fbcon_set_disp(struct fb_info *info, struct fb_var_screeninfo *var,
+ 	if (!*vc->uni_pagedict_loc)
+ 		con_copy_unimap(vc, svc);
+ 
+-	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
+-	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++		cols = vc->vc_fbcondecor_geometry->width;
++		rows = vc->vc_fbcondecor_geometry->height;
++	} else {
++		cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
++		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++	}
+ 	cols /= vc->vc_font.width;
+ 	rows /= vc->vc_font.height;
+ 	ret = vc_resize(vc, cols, rows);
+@@ -1836,6 +1875,7 @@ static void fbcon_bmove_rec(struct vc_data *vc, struct fbcon_display *p, int sy,
+ 		}
+ 		return;
+ 	}
++
+ 	par->bitops->bmove(vc, info, real_y(p, sy), sx, real_y(p, dy), dx,
+ 			     height, width);
+ }
+@@ -1885,6 +1925,8 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
+ 	case SM_UP:
+ 		if (count > vc->vc_rows)	/* Maximum realistic size */
+ 			count = vc->vc_rows;
++		if (fbcondecor_active(info, vc))
++			goto redraw_up;
+ 		switch (fb_scrollmode(p)) {
+ 		case SCROLL_MOVE:
+ 			fbcon_redraw_blit(vc, info, p, t, b - t - count,
+@@ -1973,6 +2015,8 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
+ 	case SM_DOWN:
+ 		if (count > vc->vc_rows)	/* Maximum realistic size */
+ 			count = vc->vc_rows;
++		if (fbcondecor_active(info, vc))
++			goto redraw_down;
+ 		switch (fb_scrollmode(p)) {
+ 		case SCROLL_MOVE:
+ 			fbcon_redraw_blit(vc, info, p, b - 1, b - t - count,
+@@ -2149,8 +2193,13 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
+ 	var.yres = virt_h * virt_fh;
+ 	x_diff = info->var.xres - var.xres;
+ 	y_diff = info->var.yres - var.yres;
+-	if (x_diff < 0 || x_diff > virt_fw ||
+-	    y_diff < 0 || y_diff > virt_fh) {
++	if (
++		(x_diff < 0 || x_diff > virt_fw || y_diff < 0 || y_diff > virt_fh)
++		&& (
++			!fbcondecor_initialized_state ||
++			(!vc->vc_fbcondecor_geometry && !vc->vc_fbcondecor_image)
++		)
++	) {
+ 		const struct fb_videomode *mode;
+ 
+ 		pr_debug("attempting resize %ix%i\n", var.xres, var.yres);
+@@ -2186,6 +2235,9 @@ static bool fbcon_switch(struct vc_data *vc)
+ 
+ 	info = fbcon_info_from_console(vc->vc_num);
+ 	par = info->fbcon_par;
++	prev_console = par->currcon;
++	if (prev_console != -1)
++		old_info = fbcon_info_from_console(prev_console);
+ 
+ 	if (logo_shown >= 0) {
+ 		struct vc_data *conp2 = vc_cons[logo_shown].d;
+@@ -2196,9 +2248,6 @@ static bool fbcon_switch(struct vc_data *vc)
+ 		logo_shown = FBCON_LOGO_CANSHOW;
+ 	}
+ 
+-	prev_console = par->currcon;
+-	if (prev_console != -1)
+-		old_info = fbcon_info_from_console(prev_console);
+ 	/*
+ 	 * FIXME: If we have multiple fbdev's loaded, we need to
+ 	 * update all info->currcon.  Perhaps, we can place this
+@@ -2237,11 +2286,10 @@ static bool fbcon_switch(struct vc_data *vc)
+ 					"unhandled fb_set_par error, "
+ 					"error code %d\n", ret);
+ 		}
+-
+ 		if (old_info != info)
+ 			fbcon_del_cursor_work(old_info);
+ 	}
+-
++	
+ 	if (!fbcon_is_active(vc, info) || par->blank_state != FB_BLANK_UNBLANK)
+ 		fbcon_del_cursor_work(info);
+ 	else
+@@ -2285,7 +2333,7 @@ static bool fbcon_switch(struct vc_data *vc)
+ 		par->var.xoffset = par->var.yoffset = p->yscroll = 0;
+ 		par->bitops->update_start(info);
+ 	}
+-
++	
+ 	fbcon_set_palette(vc, color_table);
+ 	fbcon_clear_margins(vc, 0);
+ 
+@@ -2343,8 +2391,9 @@ static bool fbcon_blank(struct vc_data *vc, enum vesa_blank_mode blank,
+ 			fbcon_cursor(vc, !blank);
+ 			par->cursor_flash = (!blank);
+ 
+-			if (fb_blank(info, blank))
++			if (fb_blank(info, blank)) {
+ 				fbcon_generic_blank(vc, info, blank);
++			}
+ 		}
+ 
+ 		if (!blank)
+@@ -2487,15 +2536,23 @@ static int fbcon_do_set_font(struct vc_data *vc, int w, int h, int charcount,
+ 	}
+ 
+ 	if (resize) {
++		/* reset wrap/pan */
+ 		int cols, rows;
+-
+-		cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
+-		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++		info->var.xoffset = info->var.yoffset = p->yscroll = 0;
++		if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++			cols = vc->vc_fbcondecor_geometry->width;
++			rows = vc->vc_fbcondecor_geometry->height;
++		} else {
++			cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
++			rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++		}
+ 		cols /= w;
+ 		rows /= h;
++
+ 		ret = vc_resize(vc, cols, rows);
+ 		if (ret)
+ 			goto err_out;
++
+ 	} else if (con_is_visible(vc)
+ 		   && vc->vc_mode == KD_TEXT) {
+ 		fbcon_clear_margins(vc, 0);
+@@ -2754,7 +2811,17 @@ static void fbcon_modechanged(struct fb_info *info)
+ 		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
+ 		cols /= vc->vc_font.width;
+ 		rows /= vc->vc_font.height;
+-		vc_resize(vc, cols, rows);
++
++		if (!fbcondecor_active(info, vc)) {
++			vc_resize(vc, cols, rows);
++		} else {
++			if (vc->vc_fbcondecor_geometry) kfree(vc->vc_fbcondecor_geometry);
++			vc->vc_fbcondecor_geometry = NULL;
++			if (vc->vc_fbcondecor_image) vfree(vc->vc_fbcondecor_image);
++			vc->vc_fbcondecor_image = NULL;
++			vc_resize(vc, cols, rows);
++		}
++
+ 		updatescrollmode(p, info, vc);
+ 		scrollback_max = 0;
+ 		scrollback_current = 0;
+@@ -2800,7 +2867,15 @@ static void fbcon_set_all_vcs(struct fb_info *info)
+ 		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
+ 		cols /= vc->vc_font.width;
+ 		rows /= vc->vc_font.height;
+-		vc_resize(vc, cols, rows);
++		if (!fbcondecor_active(info, vc))
++			vc_resize(vc, cols, rows);
++		else {
++			if (vc->vc_fbcondecor_geometry) kfree(vc->vc_fbcondecor_geometry);
++			vc->vc_fbcondecor_geometry = NULL;
++			if (vc->vc_fbcondecor_image) vfree(vc->vc_fbcondecor_image);
++			vc->vc_fbcondecor_image = NULL;
++			vc_resize(vc, cols, rows);
++		}
+ 	}
+ 
+ 	if (fg != -1)
+@@ -3193,6 +3268,10 @@ void fbcon_get_requirement(struct fb_info *info,
+ 			caps->len = vc->vc_font.charcount;
+ 		}
+ 	}
++	// Nytelyte: No idea why this is called here, the original patch did this,
++	//           and I don't entirely understand the framebuffer console code,
++	//           so I am not going to touch it.
++	fbcondecor_reset();
+ }
+ 
+ int fbcon_set_con2fb_map_ioctl(void __user *argp)
+@@ -3466,6 +3545,7 @@ void __init fb_console_init(void)
+ 		con2fb_map[i] = -1;
+ 
+ 	fbcon_start();
++	fbcondecor_init();
+ 	console_unlock();
+ }
+ 
+diff --git a/drivers/video/fbdev/core/fbcon_ccw.c b/drivers/video/fbdev/core/fbcon_ccw.c
+index 33f02d579..76d171810 100644
+--- a/drivers/video/fbdev/core/fbcon_ccw.c
++++ b/drivers/video/fbdev/core/fbcon_ccw.c
+@@ -18,6 +18,7 @@
+ #include <asm/types.h>
+ #include "fbcon.h"
+ #include "fbcon_rotate.h"
++#include "fbcondecor.h"
+ 
+ /*
+  * Rotation 270 degrees
+@@ -64,6 +65,13 @@ static void ccw_update_attr(u8 *dst, u8 *src, int attribute,
+ static void ccw_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int dy, int dx, int height, int width)
+ {
++	if (fbcondecor_active(info, vc)) {
++		if (height == 1 && dy == sy) {
++			/* must use slower redraw bmove to keep background pic intact */
++			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
++		}
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_copyarea area;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -81,6 +89,10 @@ static void ccw_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ static void ccw_clear(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int height, int width, int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear(vc, info, sy, sx, height, width, fg, bg);
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_fillrect region;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -130,6 +142,10 @@ static void ccw_putcs(struct vc_data *vc, struct fb_info *info,
+ 		      const unsigned short *s, int count, int yy, int xx,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_putcs(vc, info, s, count, yy, xx, fg, bg);
++		return;
++	}
+ 	struct fb_image image;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	u32 width = font_glyph_pitch(vc->vc_font.height);
+@@ -191,6 +207,10 @@ static void ccw_putcs(struct vc_data *vc, struct fb_info *info,
+ static void ccw_clear_margins(struct vc_data *vc, struct fb_info *info,
+ 			      int color, int bottom_only)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear_margins(vc, info, color, bottom_only);
++		return;
++	}
+ 	unsigned int cw = vc->vc_font.width;
+ 	unsigned int ch = vc->vc_font.height;
+ 	unsigned int rw = info->var.yres - (vc->vc_cols*cw);
+@@ -221,6 +241,10 @@ static void ccw_clear_margins(struct vc_data *vc, struct fb_info *info,
+ static void ccw_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
+ 		       int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_unrotated_bit_cursor(vc, info, enable, fg, bg);
++		return;
++	}
+ 	struct fb_cursor cursor;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
+diff --git a/drivers/video/fbdev/core/fbcon_cw.c b/drivers/video/fbdev/core/fbcon_cw.c
+index bde820967..204a303a8 100644
+--- a/drivers/video/fbdev/core/fbcon_cw.c
++++ b/drivers/video/fbdev/core/fbcon_cw.c
+@@ -18,6 +18,7 @@
+ #include <asm/types.h>
+ #include "fbcon.h"
+ #include "fbcon_rotate.h"
++#include "fbcondecor.h"
+ 
+ /*
+  * Rotation 90 degrees
+@@ -49,6 +50,13 @@ static void cw_update_attr(u8 *dst, u8 *src, int attribute,
+ static void cw_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int dy, int dx, int height, int width)
+ {
++	if (fbcondecor_active(info, vc)) {
++		if (height == 1 && dy == sy) {
++			/* must use slower redraw bmove to keep background pic intact */
++			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
++		}
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_copyarea area;
+ 	u32 vxres = GETVXRES(par->p, info);
+@@ -115,6 +123,10 @@ static void cw_putcs(struct vc_data *vc, struct fb_info *info,
+ 		      const unsigned short *s, int count, int yy, int xx,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_putcs(vc, info, s, count, yy, xx, fg, bg);
++		return;
++	}
+ 	struct fb_image image;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	u32 width = font_glyph_pitch(vc->vc_font.height);
+@@ -174,6 +186,10 @@ static void cw_putcs(struct vc_data *vc, struct fb_info *info,
+ static void cw_clear_margins(struct vc_data *vc, struct fb_info *info,
+ 			     int color, int bottom_only)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear_margins(vc, info, color, bottom_only);
++		return;
++	}
+ 	unsigned int cw = vc->vc_font.width;
+ 	unsigned int ch = vc->vc_font.height;
+ 	unsigned int rw = info->var.yres - (vc->vc_cols*cw);
+@@ -204,6 +220,10 @@ static void cw_clear_margins(struct vc_data *vc, struct fb_info *info,
+ static void cw_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_unrotated_bit_cursor(vc, info, enable, fg, bg);
++		return;
++	}
+ 	struct fb_cursor cursor;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
+diff --git a/drivers/video/fbdev/core/fbcon_ud.c b/drivers/video/fbdev/core/fbcon_ud.c
+index eaf08999e..375766a0a 100644
+--- a/drivers/video/fbdev/core/fbcon_ud.c
++++ b/drivers/video/fbdev/core/fbcon_ud.c
+@@ -17,6 +17,7 @@
+ #include <asm/types.h>
+ #include "fbcon.h"
+ #include "fbcon_rotate.h"
++#include "fbcondecor.h"
+ 
+ /*
+  * Rotation 180 degrees
+@@ -48,6 +49,13 @@ static void ud_update_attr(u8 *dst, u8 *src, int attribute,
+ static void ud_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int dy, int dx, int height, int width)
+ {
++	if (fbcondecor_active(info, vc)) {
++		if (height == 1 && dy == sy) {
++			/* must use slower redraw bmove to keep background pic intact */
++			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
++		}
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_copyarea area;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -66,6 +74,10 @@ static void ud_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ static void ud_clear(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int height, int width, int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear(vc, info, sy, sx, height, width, fg, bg);
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_fillrect region;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -151,6 +163,10 @@ static void ud_putcs(struct vc_data *vc, struct fb_info *info,
+ 		      const unsigned short *s, int count, int yy, int xx,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_putcs(vc, info, s, count, yy, xx, fg, bg);
++		return;
++	}
+ 	struct fb_image image;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	u32 width = font_glyph_pitch(vc->vc_font.width);
+@@ -221,6 +237,10 @@ static void ud_putcs(struct vc_data *vc, struct fb_info *info,
+ static void ud_clear_margins(struct vc_data *vc, struct fb_info *info,
+ 			     int color, int bottom_only)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear_margins(vc, info, color, bottom_only);
++		return;
++	}
+ 	unsigned int cw = vc->vc_font.width;
+ 	unsigned int ch = vc->vc_font.height;
+ 	unsigned int rw = info->var.xres - (vc->vc_cols*cw);
+@@ -250,6 +270,10 @@ static void ud_clear_margins(struct vc_data *vc, struct fb_info *info,
+ static void ud_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_unrotated_bit_cursor(vc, info, enable, fg, bg);
++		return;
++	}
+ 	struct fb_cursor cursor;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
+diff --git a/drivers/video/fbdev/core/fbcondecor.c b/drivers/video/fbdev/core/fbcondecor.c
+new file mode 100644
+index 000000000..351f2c77c
+--- /dev/null
++++ b/drivers/video/fbdev/core/fbcondecor.c
+@@ -0,0 +1,352 @@
++/*
++ *  linux/drivers/video/fbdev/core/fbcondecor.c -- Framebuffer console
++ *                                                 decorations
++ *
++ *  Copyright (C) 2004-2009 Michal Januszewski <michalj+fbcondecor@gmail.com>
++ *  Copyright (C) 2026-2026 NyteLyte <nytelyte@tuta.io>
++ *
++ *  Original code based upon "Bootsplash" (C) 2001-2003
++ *       Volker Poplawski <volker@poplawski.de>,
++ *       Stefan Reinauer <stepan@suse.de>,
++ *       Steffen Winterfeldt <snwint@suse.de>,
++ *       Michael Schroeder <mls@suse.de>,
++ *       Ken Wimer <wimer@suse.de>.
++ *
++ *  Original compat ioctl support by Thorsten Klein <TK@Thorsten-Klein.de>.
++ *
++ *  This file is subject to the terms and conditions of the GNU General Public
++ *  License.  See the file COPYING in the main directory of this archive for
++ *  more details.
++ *
++ */
++#include <linux/module.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#include <linux/fb.h>
++#include <linux/vt_kern.h>
++#include <linux/vmalloc.h>
++#include <linux/unistd.h>
++#include <linux/syscalls.h>
++#include <linux/init.h>
++#include <linux/proc_fs.h>
++#include <linux/workqueue.h>
++#include <linux/kmod.h>
++#include <linux/miscdevice.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/compat.h>
++#include <linux/console.h>
++#include <linux/binfmts.h>
++#include <linux/uaccess.h>
++#include <asm/irq.h>
++
++#include "fbcon.h"
++#include "fbcondecor.h"
++
++bool fbcondecor_initialized_state = false;
++
++static int fbcondecor_ioctl_func(
++	struct vc_data *vc,
++	u16 command_flag,
++	struct fbcondecor_geometry __user *user_get_geometry /* out */,
++	u8 __user *user_get_image /* out */,
++	const struct fbcondecor_geometry __user *user_set_geometry /* in */,
++	const u8 __user *user_set_image /* in */
++) {
++
++	struct fb_info *info = fbcondecor_fbcon_info_from_console(vc->vc_num);
++
++	size_t image_size;
++	if (check_mul_overflow(info->var.xres, info->var.yres, &image_size)) {
++		printk(
++			KERN_ERR
++			"fbcondecor: framebuffer resolution too large\n"
++		);
++		return -EINVAL;
++	}
++	if (check_mul_overflow(image_size, (size_t) 4, &image_size)) {
++		printk(
++			KERN_ERR
++			"fbcondecor: framebuffer resolution too large\n"
++		);
++		return -EINVAL;
++	}
++
++	if (
++		command_flag &
++		FBCONDECOR_COMMAND_FLAG_GET_GEOMETRY && !user_get_geometry
++	) {
++		printk(
++			KERN_ERR
++			"fbcondecor: unable to copy "
++			"geometry to userspace\n"
++		);
++		return -EINVAL;
++	} 
++	if (
++		command_flag & FBCONDECOR_COMMAND_FLAG_GET_IMAGE &&
++		!user_get_image
++	) {
++		printk(
++			KERN_ERR
++			"fbcondecor: unable to copy "
++			"image to userspace\n"
++		);
++		return -EINVAL;
++	}
++	struct fbcondecor_geometry *old_geometry = vc->vc_fbcondecor_geometry;
++	u8 *old_image = vc->vc_fbcondecor_image;
++	u16 previous_state = old_geometry ? FBCONDECOR_STATE_FLAG_GEOMETRY : 0;
++	previous_state |= old_image ? FBCONDECOR_STATE_FLAG_IMAGE : 0;
++	previous_state |= (
++		fbcondecor_fbcon_get_rotation(vc) << FBCONDECOR_ROTATION_SHIFT
++	);
++
++	struct fbcondecor_geometry *new_geometry = NULL;
++	u8 *new_image = NULL;
++	
++	if (
++		command_flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY &&
++		user_set_geometry
++	) {
++		new_geometry = kmalloc(
++			sizeof(struct fbcondecor_geometry),
++			GFP_KERNEL
++		);
++		int col_resolution = FBCON_SWAP(
++			info->fbcon_par->rotate, info->var.xres, info->var.yres
++		);
++		int row_resolution = FBCON_SWAP(
++			info->fbcon_par->rotate, info->var.yres, info->var.xres
++		);
++		if (!new_geometry) return -ENOMEM;
++		if (copy_from_user(
++			new_geometry,
++			user_set_geometry,
++			sizeof(struct fbcondecor_geometry)
++		)) {
++			printk(
++				KERN_ERR
++				"fbcondecor: unable to copy "
++				"geometry from userspace\n"
++			);
++			kfree(new_geometry);
++			return -EFAULT;
++		}
++		if (
++			!new_geometry->width ||
++			!new_geometry->height ||
++			(
++				new_geometry->offset_x +
++				new_geometry->width > col_resolution
++			) ||
++			(
++				new_geometry->offset_y +
++				new_geometry->height > row_resolution
++			)
++		) {
++			printk(
++				KERN_ERR
++				"fbcondecor: invalid geometry passed "
++				"from userspace\n"
++			);
++			kfree(new_geometry);
++			return -EINVAL;
++		}
++	}
++
++	if (
++		command_flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE &&
++		user_set_image
++	) {
++		new_image = vmalloc(image_size);
++		if (!new_image) {
++			if (new_geometry) kfree(new_geometry);
++			return -ENOMEM;
++		}
++		if (copy_from_user(new_image, user_set_image, image_size)) {
++			printk(
++				KERN_ERR
++				"fbcondecor: unable to copy image "
++				"from userspace\n"
++			);
++			if (new_geometry) kfree(new_geometry);
++			vfree(new_image);
++			return -EFAULT;
++		}
++	}
++	
++	if (
++		old_geometry &&
++		command_flag & FBCONDECOR_COMMAND_FLAG_GET_GEOMETRY
++	) {
++		if (copy_to_user(
++			user_get_geometry,
++			old_geometry,
++			sizeof(struct fbcondecor_geometry)
++		)) {
++			printk(
++				KERN_ERR
++				"fbcondecor: unable to copy geometry "
++				"to userspace\n"
++			);
++			if (new_geometry) kfree(new_geometry);
++			if (new_image) vfree(new_image);
++			return -EFAULT;
++		}
++	}
++
++	if (
++		old_image &&
++		command_flag & FBCONDECOR_COMMAND_FLAG_GET_IMAGE
++	) {
++		if(copy_to_user(user_get_image, old_image, image_size)) {
++			printk(
++				KERN_ERR
++				"fbcondecor: unable to copy "
++				"image to userspace\n"
++			);
++			if (new_geometry) kfree(new_geometry);
++			if (new_image) vfree(new_image);
++			return -EFAULT;
++		}
++	}
++	
++	bool redraw = false;
++	if (command_flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY) {
++		redraw = true;
++		if (old_geometry) kfree(old_geometry);
++		vc->vc_fbcondecor_geometry = new_geometry;
++		u32 cols, rows;
++		if (vc->vc_fbcondecor_geometry) {
++			cols = vc->vc_fbcondecor_geometry->width;
++			rows = vc->vc_fbcondecor_geometry->height;
++		} else {
++			cols = FBCON_SWAP(
++				info->fbcon_par->rotate,
++				info->var.xres, info->var.yres
++			);
++			rows = FBCON_SWAP(
++				info->fbcon_par->rotate,
++				info->var.yres, info->var.xres
++			);
++		}
++		cols /= vc->vc_font.width;
++		rows /= vc->vc_font.height;
++		vc_resize(vc, cols, rows);
++	}
++
++	if (command_flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE) {
++		redraw = true;
++		if (old_image) vfree(old_image);
++		vc->vc_fbcondecor_image = new_image;
++	}
++
++
++	if (fg_console == vc->vc_num && redraw) {
++		redraw_screen(vc, 0);
++		update_region(
++			vc, vc->vc_origin +
++			vc->vc_size_row * vc->vc_top,
++			vc->vc_size_row * (vc->vc_bottom - vc->vc_top) / 2
++		);
++		fbcondecor_fbcon_clear_margins(vc, 0);
++	}
++
++	return previous_state;
++}
++
++static long fbcondecor_ioctl(struct file *filp, u_int cmd, u_long arg)
++{
++	if (!fbcondecor_initialized_state) return -EINVAL;
++
++	struct vc_data *vc = NULL;
++	
++	struct fbcondecor_command command;
++	struct fbcondecor_command __user *wrapper = u64_to_user_ptr((u64) arg);
++	if (copy_from_user(&command, wrapper, sizeof(command))) {
++		printk(
++			KERN_ERR
++			"fbcondecor: unable to copy command from userspace\n"
++		);
++		return -EFAULT;
++	}
++	if (command.pad != 0) {
++		printk(
++			KERN_ERR
++			"fbcondecor: invalid command, padding is not 0\n"
++		);
++		return -EINVAL;
++	}
++	if (!vc_cons_allocated(command.vc)) {
++		printk(
++			KERN_ERR
++			"fbcondecor: invalid command, console "
++			"is not allocated\n"
++		);
++		return -EINVAL;
++	}
++	vc = vc_cons[command.vc].d;
++
++	if (cmd != FBIO_CONDECOR) return -ENOIOCTLCMD;
++
++	console_lock();
++	int result = fbcondecor_ioctl_func(
++		vc,
++		command.flag,
++		u64_to_user_ptr(command.get_geometry),
++		u64_to_user_ptr(command.get_image),
++		u64_to_user_ptr(command.set_geometry),
++		u64_to_user_ptr(command.set_image)
++	);
++	console_unlock();
++	return result;
++}
++
++static struct file_operations fbcondecor_ops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = fbcondecor_ioctl,
++	.compat_ioctl = compat_ptr_ioctl
++};
++
++static struct miscdevice fbcondecor_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "fbcondecor",
++	.fops = &fbcondecor_ops
++};
++
++void fbcondecor_reset(void)
++{
++	if (!fbcondecor_initialized_state) return;
++
++	for (int i = 0; i < MAX_NR_CONSOLES && vc_cons[i].d; i++) {
++		if (vc_cons[i].d == NULL) continue;
++		if (vc_cons[i].d->vc_fbcondecor_geometry) {
++			kfree(vc_cons[i].d->vc_fbcondecor_geometry);
++			vc_cons[i].d->vc_fbcondecor_geometry = NULL;
++		}
++		if (vc_cons[i].d->vc_fbcondecor_image) {
++			vfree(vc_cons[i].d->vc_fbcondecor_image);
++			vc_cons[i].d->vc_fbcondecor_image = NULL;
++		}
++	}
++}
++
++int fbcondecor_init(void)
++{
++	if (fbcondecor_initialized_state) return 0;
++	fbcondecor_initialized_state = true;
++	
++	int i;
++
++	fbcondecor_reset();
++
++	i = misc_register(&fbcondecor_dev);
++	if (i) {
++		printk(KERN_ERR "fbcondecor: failed to register device\n");
++		return i;
++	}
++
++	return 0;
++}
+diff --git a/drivers/video/fbdev/core/fbcondecor.h b/drivers/video/fbdev/core/fbcondecor.h
+new file mode 100644
+index 000000000..b5e4883c3
+--- /dev/null
++++ b/drivers/video/fbdev/core/fbcondecor.h
+@@ -0,0 +1,183 @@
++/*
++ *  linux/drivers/video/fbdev/core/fbcondecor.h -- Framebuffer console
++ *                                                 decoration headers
++ *
++ *  Copyright (C) 2004 Michal Januszewski <michalj+fbcondecor@gmail.com>
++ *  Copyright (C) 2026-2026 NyteLyte <nytelyte@tuta.io>
++ *
++ */
++
++#ifndef __FBCONDECOR_H
++#define __FBCONDECOR_H
++
++struct fb_cursor;
++struct fb_info;
++
++#include <linux/kd.h>
++#include <linux/tty_port.h>
++#include <linux/console_struct.h>
++
++#ifdef CONFIG_FBCONDECOR
++
++/* fbcon.c */
++int fbcondecor_fbcon_get_rotation(struct vc_data *vc);
++void fbcondecor_fbcon_clear_margins(struct vc_data *vc, int bottom_only);
++struct fb_info * fbcondecor_fbcon_info_from_console(int console);
++
++/* bitblit.c */
++void fbcondecor_unrotated_bit_cursor(
++	struct vc_data *vc, struct fb_info *info, bool enable, int fg, int bg
++);
++
++/* fbcondecor.c */
++void fbcondecor_reset(void);
++int fbcondecor_init(void);
++extern bool fbcondecor_initialized_state;
++
++/* cfbcondecor.c */
++void fbcondecor_putcs(
++	struct vc_data *vc,
++	struct fb_info *info,
++	const u16 *character_source,
++	int character_count,
++	int row, int column,
++	int foreground_color_index,
++	int background_color_index
++);
++
++void fbcondecor_cursor(
++	struct fb_info *info,
++	struct fb_cursor *cursor
++);
++
++void fbcondecor_clear(
++	struct vc_data *vc,
++	struct fb_info *info,
++	int start_row, int start_column,
++	int span_rows, int span_columns,
++	int foreground_color_index, int background_color_index
++);
++
++void fbcondecor_clear_margins(
++	struct vc_data *vc,
++	struct fb_info *info,
++	int color_index,
++	int bottom_only
++);
++
++void fbcondecor_bmove_redraw(
++	struct vc_data *vc,
++	struct fb_info *info,
++	int y,
++	int source_x,
++	int destination_x,
++	int width
++);
++
++
++/* utilities */
++static inline bool fbcondecor_active(
++	struct fb_info *info, struct vc_data* vc
++) {
++	return (
++		fbcondecor_initialized_state &&
++		(vc->vc_fbcondecor_geometry || vc->vc_fbcondecor_image) &&
++		info->fix.visual == FB_VISUAL_TRUECOLOR &&
++		info->var.bits_per_pixel == 32
++	);
++}
++
++static inline u32 fbcondecor_get_color(struct fb_info *info, int index) {
++	return ((u32*) info->pseudo_palette)[index];
++}
++
++static inline u16 fbcondecor_offset_x(struct vc_data *vc) {
++	return (
++		vc->vc_fbcondecor_geometry ?
++		vc->vc_fbcondecor_geometry->offset_x :
++		0
++	);
++}
++
++static inline u16 fbcondecor_offset_y(struct vc_data *vc) {
++	return (
++		vc->vc_fbcondecor_geometry ?
++		vc->vc_fbcondecor_geometry->offset_y :
++		0
++	);
++}
++
++#else /* CONFIG_FBCONDECOR */
++
++/* fbcon.c */
++int fbcondecor_fbcon_get_rotation(struct vc_data *vc);
++void fbcondecor_fbcon_clear_margins(struct vc_data *vc, int bottom_only);
++struct fb_info * fbcondecor_fbcon_info_from_console(int console);
++
++/* bitblit.c */
++void fbcondecor_unrotated_bit_cursor(
++	struct vc_data *vc, struct fb_info *info, bool enable, int fg, int bg
++);
++
++/* fbcondecor.c */
++static inline int fbcondecor_init(void) { return 0; }
++static inline void fbcondecor_reset(void) {}
++#define fbcondecor_initialized_state false
++
++/* cfbcondecor.c */
++static inline void fbcondecor_putcs(
++	struct vc_data *vc,
++	struct fb_info *info,
++	const u16 *character_source,
++	int character_count,
++	int row, int column,
++	int foreground_color_index,
++	int background_color_index
++) {}
++
++static inline void fbcondecor_cursor(
++	struct fb_info *info,
++	struct fb_cursor *cursor
++) {}
++
++static inline void fbcondecor_clear(
++	struct vc_data *vc,
++	struct fb_info *info,
++	int start_row, int start_column,
++	int span_rows, int span_columns,
++	int foreground_color_index, int background_color_index
++) {}
++static inline void fbcondecor_clear_margins(
++	struct vc_data *vc,
++	struct fb_info *info,
++	int color_index,
++	int bottom_only
++) {}
++
++static inline void fbcondecor_bmove_redraw(
++	struct vc_data *vc,
++	struct fb_info *info,
++	int y,
++	int source_x,
++	int destination_x,
++	int width
++) {}
++
++/* utilities */
++static inline bool fbcondecor_active(
++	struct fb_info* info,
++	struct vc_data* vc
++) { return false; }
++
++static inline u32 fbcondecor_get_color(
++	struct fb_info *info,
++	int index
++) { return 0; }
++
++static inline u16 fbcondecor_offset_x(struct vc_data *vc) { return 0; }
++
++static inline u16 fbcondecor_offset_y(struct vc_data *vc) { return 0; }
++
++#endif /* CONFIG_FBCONDECOR */
++
++#endif /* __FBCONDECOR_H */
+diff --git a/include/linux/console_struct.h b/include/linux/console_struct.h
+index fe915afde..8fa1db2a8 100644
+--- a/include/linux/console_struct.h
++++ b/include/linux/console_struct.h
+@@ -16,6 +16,7 @@
+ #include <linux/vt.h>
+ #include <linux/wait.h>
+ #include <linux/workqueue.h>
++#include <linux/fbcondecor.h>
+ 
+ struct uni_pagedict;
+ 
+@@ -186,6 +187,8 @@ struct vc_data {
+ 	struct uni_pagedict *uni_pagedict;
+ 	struct uni_pagedict **uni_pagedict_loc; /* [!] Location of uni_pagedict variable for this console */
+ 	u32 **vc_uni_lines;			/* unicode screen content */
++	struct fbcondecor_geometry *vc_fbcondecor_geometry;
++	u8 *vc_fbcondecor_image;
+ 	u16		*vc_saved_screen;
+ 	u32		**vc_saved_uni_lines;
+ 	unsigned int	vc_saved_cols;
+diff --git a/include/linux/fb.h b/include/linux/fb.h
+index e9a26e823..946b55979 100644
+--- a/include/linux/fb.h
++++ b/include/linux/fb.h
+@@ -303,6 +303,10 @@ struct fb_ops {
+ 
+ 	/* teardown any resources to do with this framebuffer */
+ 	void (*fb_destroy)(struct fb_info *info);
++
++	/* optional: report pixels written directly into the framebuffer */
++	void (*fb_damage)(struct fb_info *info, u32 x, u32 y,
++			  u32 width, u32 height);
+ };
+ 
+ #ifdef CONFIG_FB_TILEBLITTING
+@@ -680,6 +684,11 @@ extern int fb_deferred_io_fsync(struct file *file, loff_t start,
+ 	}
+ 
+ #define __FB_GEN_DEFAULT_DEFERRED_OPS_DRAW(__prefix, __damage_area, __mode) \
++	static void __prefix ## _defio_damage(struct fb_info *info, u32 x, u32 y, \
++					      u32 width, u32 height) \
++	{ \
++		__damage_area(info, x, y, width, height); \
++	} \
+ 	static void __prefix ## _defio_fillrect(struct fb_info *info, \
+ 						const struct fb_fillrect *rect) \
+ 	{ \
+@@ -720,6 +729,7 @@ extern int fb_deferred_io_fsync(struct file *file, loff_t start,
+ 	.fb_write	= __prefix ## _defio_write
+ 
+ #define __FB_DEFAULT_DEFERRED_OPS_DRAW(__prefix) \
++	.fb_damage	  = __prefix ## _defio_damage,   \
+ 	.fb_fillrect	= __prefix ## _defio_fillrect, \
+ 	.fb_copyarea	= __prefix ## _defio_copyarea, \
+ 	.fb_imageblit	= __prefix ## _defio_imageblit
+diff --git a/include/uapi/linux/fbcondecor.h b/include/uapi/linux/fbcondecor.h
+new file mode 100644
+index 000000000..0f5b30b62
+--- /dev/null
++++ b/include/uapi/linux/fbcondecor.h
+@@ -0,0 +1,66 @@
++#ifndef _UAPI_LINUX_FBCONDECOR_H
++#define _UAPI_LINUX_FBCONDECOR_H
++
++#include <linux/types.h>
++#include <linux/fb.h>
++
++// Geometry
++struct fbcondecor_geometry {
++	__u16 offset_x, offset_y; /* Top left corner  */
++	__u16 width, height;      /* Width and height of the text field */
++};
++
++// The command that is sent to the ioctl
++// get/set_image is a raw buffer of size 4*fb_width*fb_height,
++// when setting, the image is in the framebuffer's native format
++struct fbcondecor_command
++{
++	__u16 flag;         /* The type of the pointer for a command */
++	__u16 vc;           /* The console to target with the ioctl */
++	__u32 pad;
++	__u64 get_geometry; /* Pointer to buffer, or NULL if not getting */
++	__u64 set_geometry; /* Pointer to geometry, or NULL if turning off */
++	__u64 get_image;    /* Pointer to buffer, or NULL if not getting */
++	__u64 set_image;    /* Pointer to image, or NULL if turning off */
++};
++
++#define FBIO_CONDECOR _IOWR('F', 0x19, struct fbcondecor_command)
++
++// Flag to send to the ioctl
++#define FBCONDECOR_COMMAND_FLAG_QUERY 0
++#define FBCONDECOR_COMMAND_FLAG_GET_GEOMETRY 1
++#define FBCONDECOR_COMMAND_FLAG_GET_IMAGE 2
++#define FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY 4
++#define FBCONDECOR_COMMAND_FLAG_SET_IMAGE 8
++
++// Flags for the response from the ioctl
++#define FBCONDECOR_STATE_FLAG_GEOMETRY 1
++#define FBCONDECOR_STATE_FLAG_IMAGE 2
++#define FBCONDECOR_STATE_FLAG_VC_ROTATION_LOW 4 
++#define FBCONDECOR_STATE_FLAG_VC_ROTATION_HIGH 8
++      
++// Utilities for interfacing with the state flags
++#define FBCONDECOR_STATE_HAS_GEOMETRY(state) (\
++      (state) & FBCONDECOR_STATE_FLAG_GEOMETRY\
++)
++
++#define FBCONDECOR_STATE_HAS_IMAGE(state) (\
++      (state) & FBCONDECOR_STATE_FLAG_IMAGE\
++)
++
++#define FBCONDECOR_STATE_HAS_SWAPPED_DIMENSIONS(state) (\
++      (state) & FBCONDECOR_STATE_FLAG_VC_ROTATION_LOW\
++)
++
++#define FBCONDECOR_ROTATION_SHIFT 2
++
++#define FBCONDECOR_STATE_GET_ROTATION(state) (\
++      (\
++      	(state) & (\
++      		FBCONDECOR_STATE_FLAG_VC_ROTATION_LOW |\
++      		FBCONDECOR_STATE_FLAG_VC_ROTATION_HIGH\
++      	)\
++      ) >> FBCONDECOR_ROTATION_SHIFT\
++)
++
++#endif
