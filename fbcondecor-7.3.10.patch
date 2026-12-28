@@ -225,7 +225,7 @@ index 8d1993e0b..00d3d1b23 100644
 +	help
 +	  This option enables support for framebuffer console decorations which
 +	  makes it possible to display images in the background of the system
-+	  consoles. Refer to Documentation/fb/fbcondecor.txt for more
++	  consoles. Refer to Documentation/fb/fbcondecor.rst for more
 +	  information.
 +
 +	  If unsure, say N.
