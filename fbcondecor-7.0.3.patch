@@ -1,6 +1,8 @@
-diff -ruN oldlinux/Documentation/fb/fbcondecor.rst newlinux/Documentation/fb/fbcondecor.rst
---- oldlinux/Documentation/fb/fbcondecor.rst	1970-01-01 01:00:00.000000000 +0100
-+++ newlinux/Documentation/fb/fbcondecor.rst	2026-05-11 05:00:07.881083551 +0200
+diff --git a/Documentation/fb/fbcondecor.rst b/Documentation/fb/fbcondecor.rst
+new file mode 100644
+index 000000000..a25420846
+--- /dev/null
++++ b/Documentation/fb/fbcondecor.rst
 @@ -0,0 +1,178 @@
 +==========
 +Fbcondecor
@@ -180,10 +182,11 @@ diff -ruN oldlinux/Documentation/fb/fbcondecor.rst newlinux/Documentation/fb/fbc
 +
 +Fbcondecor, fbcondecorctl, parts of the new implementation & docs by:
 +  NyteLyte <nytelyte@tuta.io>
-diff -ruN oldlinux/drivers/Makefile newlinux/drivers/Makefile
---- oldlinux/drivers/Makefile	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/Makefile	2026-05-05 09:58:20.839395856 +0200
-@@ -24,6 +24,10 @@
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 53fbd2e0a..a7b01f425 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -24,6 +24,10 @@ obj-y				+= pci/
  
  obj-$(CONFIG_PARISC)		+= parisc/
  obj-$(CONFIG_RAPIDIO)		+= rapidio/
@@ -194,7 +197,7 @@ diff -ruN oldlinux/drivers/Makefile newlinux/drivers/Makefile
  obj-y				+= video/
  obj-y				+= idle/
  
-@@ -56,11 +60,6 @@
+@@ -56,11 +60,6 @@ obj-$(CONFIG_REGULATOR)		+= regulator/
  # reset controllers early, since gpu drivers might rely on them to initialize
  obj-$(CONFIG_RESET_CONTROLLER)	+= reset/
  
@@ -206,9 +209,39 @@ diff -ruN oldlinux/drivers/Makefile newlinux/drivers/Makefile
  # iommu/ comes before gpu as gpu are using iommu controllers
  obj-y				+= iommu/
  
-diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbdev/core/bitblit.c
---- oldlinux/drivers/video/fbdev/core/bitblit.c	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/bitblit.c	2026-05-11 05:06:44.925774251 +0200
+diff --git a/drivers/video/fbdev/core/Kconfig b/drivers/video/fbdev/core/Kconfig
+index 8d1993e0b..d33bcf281 100644
+--- a/drivers/video/fbdev/core/Kconfig
++++ b/drivers/video/fbdev/core/Kconfig
+@@ -205,3 +205,15 @@ config FB_TILEBLITTING
+ 
+ 	  This is particularly important to one driver, matroxfb.  If
+ 	  unsure, say N.
++
++config FBCONDECOR
++	bool "Support for the Framebuffer Console Decorations"
++	depends on FRAMEBUFFER_CONSOLE=y && !FB_TILEBLITTING
++	default n
++	help
++	  This option enables support for framebuffer console decorations which
++	  makes it possible to display images in the background of the system
++	  consoles. Refer to Documentation/fb/fbcondecor.rst for more
++	  information.
++
++	  If unsure, say N.
+diff --git a/drivers/video/fbdev/core/Makefile b/drivers/video/fbdev/core/Makefile
+index d15974759..dde792fdf 100644
+--- a/drivers/video/fbdev/core/Makefile
++++ b/drivers/video/fbdev/core/Makefile
+@@ -35,3 +35,4 @@ obj-$(CONFIG_FB_SYS_IMAGEBLIT) += sysimgblt.o
+ obj-$(CONFIG_FB_SYSMEM_FOPS)   += fb_sys_fops.o
+ obj-$(CONFIG_FB_SVGALIB)       += svgalib.o
+ obj-$(CONFIG_FB_DDC)           += fb_ddc.o
++obj-$(CONFIG_FBCONDECOR)       += fbcondecor.o cfbcondecor.o
+diff --git a/drivers/video/fbdev/core/bitblit.c b/drivers/video/fbdev/core/bitblit.c
+index 085ffb44c..9ae6c244d 100644
+--- a/drivers/video/fbdev/core/bitblit.c
++++ b/drivers/video/fbdev/core/bitblit.c
 @@ -18,6 +18,7 @@
  #include <linux/console.h>
  #include <asm/types.h>
@@ -217,7 +250,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
  
  /*
   * Accelerated handlers.
-@@ -46,12 +47,39 @@
+@@ -46,12 +47,47 @@ static void update_attr(u8 *dst, u8 *src, int attribute,
  static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  		      int sx, int dy, int dx, int height, int width)
  {
@@ -232,7 +265,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
 +	// Fbcondecor does character rendering in a loop, meanwhile this
 +	// just copies an area of the screen to a different location, so it is
 +	// definitely faster and I should prefer to do this instead if I can.
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_image) {
++	if (fbcondecor_active(info, vc) && fbcondecor_image(info, vc)) {
 +		if (height == 1 && dy == sy) {
 +			/* must use slower redraw bmove to keep background pic intact */
 +			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
@@ -254,14 +287,22 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
 -	area.sy = sy * vc->vc_font.height;
 -	area.dx = dx * vc->vc_font.width;
 -	area.dy = dy * vc->vc_font.height;
-+	area.sx = sx * vc->vc_font.width + fbcondecor_offset_x(vc);
-+	area.sy = sy * vc->vc_font.height + fbcondecor_offset_y(vc);
-+	area.dx = dx * vc->vc_font.width + fbcondecor_offset_x(vc);
-+	area.dy = dy * vc->vc_font.height + fbcondecor_offset_y(vc);
++	/* the console may be larger than the screen after a mode change */
++	if (fbcondecor_active(info, vc) &&
++	    ((max(sx, dx) + width) * vc->vc_font.width +
++	     fbcondecor_offset_x(info, vc) > fbcondecor_area_width(info) ||
++	     (max(sy, dy) + height) * vc->vc_font.height +
++	     fbcondecor_offset_y(info, vc) > fbcondecor_area_height(info)))
++		return;
++
++	area.sx = sx * vc->vc_font.width + fbcondecor_offset_x(info, vc);
++	area.sy = sy * vc->vc_font.height + fbcondecor_offset_y(info, vc);
++	area.dx = dx * vc->vc_font.width + fbcondecor_offset_x(info, vc);
++	area.dy = dy * vc->vc_font.height + fbcondecor_offset_y(info, vc);
  	area.height = height * vc->vc_font.height;
  	area.width = width * vc->vc_font.width;
  
-@@ -60,7 +88,19 @@
+@@ -60,7 +96,19 @@ static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  
  static void bit_clear(struct vc_data *vc, struct fb_info *info, int sy,
  		      int sx, int height, int width, int fg, int bg)
@@ -282,7 +323,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
  	struct fb_fillrect region;
  
  	region.color = bg;
-@@ -150,7 +190,13 @@
+@@ -150,7 +198,13 @@ static inline void bit_putcs_unaligned(struct vc_data *vc,
  static void bit_putcs(struct vc_data *vc, struct fb_info *info,
  		      const unsigned short *s, int count, int yy, int xx,
  		      int fg, int bg)
@@ -297,7 +338,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
  	struct fb_image image;
  	u32 width = DIV_ROUND_UP(vc->vc_font.width, 8);
  	u32 cellsize = width * vc->vc_font.height;
-@@ -229,6 +275,17 @@
+@@ -229,6 +283,17 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
  static void bit_clear_margins(struct vc_data *vc, struct fb_info *info,
  			      int color, int bottom_only)
  {
@@ -315,7 +356,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
  	unsigned int cw = vc->vc_font.width;
  	unsigned int ch = vc->vc_font.height;
  	unsigned int rw = info->var.xres - (vc->vc_cols*cw);
-@@ -388,15 +445,32 @@
+@@ -388,15 +453,32 @@ static void bit_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
  	cursor.image.depth = 1;
  	cursor.rop = ROP_XOR;
  
@@ -352,10 +393,12 @@ diff -ruN oldlinux/drivers/video/fbdev/core/bitblit.c newlinux/drivers/video/fbd
  static int bit_update_start(struct fb_info *info)
  {
  	struct fbcon_par *par = info->fbcon_par;
-diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video/fbdev/core/cfbcondecor.c
---- oldlinux/drivers/video/fbdev/core/cfbcondecor.c	1970-01-01 01:00:00.000000000 +0100
-+++ newlinux/drivers/video/fbdev/core/cfbcondecor.c	2026-05-11 05:08:32.898916970 +0200
-@@ -0,0 +1,550 @@
+diff --git a/drivers/video/fbdev/core/cfbcondecor.c b/drivers/video/fbdev/core/cfbcondecor.c
+new file mode 100644
+index 000000000..70e602cfa
+--- /dev/null
++++ b/drivers/video/fbdev/core/cfbcondecor.c
+@@ -0,0 +1,574 @@
 +/*
 + *  linux/drivers/video/fbdev/core/cfbcondecor.c -- Framebuffer decor render
 + *                                                  functions
@@ -498,7 +541,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +static inline void fbcondecor_fill_character(
 +	u8 *destination, struct screen_draw_info destination_info,
 +	u8 *source, struct screen_draw_info source_info,
-+	u8* character, int character_height, int character_width,
++	const u8 *character, int character_height, int character_width,
 +	u32 foreground_color
 +) {
 +	destination += destination_info.start_position;
@@ -537,6 +580,13 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +	int height, int width, int color_index
 +) {
 +	if (!fbcondecor_initialized_state) return;
++
++	/* never draw outside the screen */
++	if (offset_x < 0 || offset_y < 0) return;
++	width = min(width, (int)fbcondecor_area_width(info) - offset_x);
++	height = min(height, (int)fbcondecor_area_height(info) - offset_y);
++	if (width <= 0 || height <= 0) return;
++
 +	struct screen_draw_info destination_draw_info = get_draw_info(
 +		info->fbcon_par->rotate,
 +		info->var.xres, info->var.yres,
@@ -552,7 +602,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +	if (
 +		!info->fbcon_par->blank_state &&
 +		color_index == vc_background_color_index &&
-+		vc->vc_fbcondecor_image
++		fbcondecor_image(info, vc)
 +	) {
 +		int image_line_length = FBCON_SWAP(
 +			info->fbcon_par->rotate,
@@ -596,12 +646,22 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +		info, foreground_color_index
 +	);
 +	u16 character;
-+	u8 *character_data;
++	const u8 *character_data;
 +	
 +	int vc_background_color_index = (vc->vc_def_color >> 4) & 0xf;
 +	
-+	int offset_x = column * vc->vc_font.width + fbcondecor_offset_x(vc);
-+	int offset_y = row * vc->vc_font.height + fbcondecor_offset_y(vc);
++	int offset_x = column * vc->vc_font.width + fbcondecor_offset_x(info, vc);
++	int offset_y = row * vc->vc_font.height + fbcondecor_offset_y(info, vc);
++
++	/* never draw outside the screen */
++	if (offset_x < 0 || offset_y < 0 ||
++	    offset_y + (int)vc->vc_font.height >
++	    (int)fbcondecor_area_height(info))
++		return;
++	character_count = min(character_count,
++		((int)fbcondecor_area_width(info) - offset_x) /
++		(int)vc->vc_font.width);
++	if (character_count <= 0) return;
 +	
 +	struct screen_draw_info destination_draw_info = get_draw_info(
 +		info->fbcon_par->rotate,
@@ -615,7 +675,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +	if (
 +		!info->fbcon_par->blank_state &&
 +		background_color_index == vc_background_color_index &&
-+		vc->vc_fbcondecor_image
++		fbcondecor_image(info, vc)
 +	) {
 +		int image_line_length = FBCON_SWAP(
 +			info->fbcon_par->rotate,
@@ -670,6 +730,13 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +
 +	vc = vc_cons[ops->currcon].d;
 +
++	/* never draw outside the screen */
++	if (cursor->image.dx + fbcondecor_offset_x(info, vc) +
++	    cursor->image.width > fbcondecor_area_width(info) ||
++	    cursor->image.dy + fbcondecor_offset_y(info, vc) +
++	    cursor->image.height > fbcondecor_area_height(info))
++		return;
++
 +	s_pitch = (cursor->image.width + 7) >> 3;
 +	dsize = s_pitch * cursor->image.height;
 +	u8* character_data = kmalloc(dsize, GFP_ATOMIC);
@@ -700,8 +767,8 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +	struct screen_draw_info destination_draw_info = get_draw_info(
 +		info->fbcon_par->rotate,
 +		info->var.xres, info->var.yres,
-+		cursor->image.dx + fbcondecor_offset_x(vc),
-+		cursor->image.dy + fbcondecor_offset_y(vc),
++		cursor->image.dx + fbcondecor_offset_x(info, vc),
++		cursor->image.dy + fbcondecor_offset_y(info, vc),
 +		4, info->fix.line_length
 +	);
 +	
@@ -712,7 +779,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +	u8* source = (u8*) &background_color;
 +	if (
 +		cursor->image.bg_color == vc_background_color_index &&
-+		vc->vc_fbcondecor_image
++		fbcondecor_image(info, vc)
 +	) {
 +		int image_line_length = FBCON_SWAP(
 +			info->fbcon_par->rotate,
@@ -727,8 +794,8 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +			FB_ROTATE_UR,
 +			// NOTE: These 2 don't matter for upright
 +			0, 0,
-+			cursor->image.dx + fbcondecor_offset_x(vc),
-+			cursor->image.dy + fbcondecor_offset_y(vc),
++			cursor->image.dx + fbcondecor_offset_x(info, vc),
++			cursor->image.dy + fbcondecor_offset_y(info, vc),
 +			4, image_line_length
 +		);
 +	}
@@ -753,9 +820,9 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +) {
 +	if (!fbcondecor_initialized_state) return;
 +
-+	int offset_y = start_row*vc->vc_font.height + fbcondecor_offset_y(vc);
++	int offset_y = start_row*vc->vc_font.height + fbcondecor_offset_y(info, vc);
 +	int offset_x = (
-+		start_column*vc->vc_font.width + fbcondecor_offset_x(vc)
++		start_column*vc->vc_font.width + fbcondecor_offset_x(info, vc)
 +	);
 +
 +	int height = span_rows * vc->vc_font.height;
@@ -786,31 +853,31 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +		fbcondecor_fill(
 +			info, vc,
 +			0, 0,
-+			fbcondecor_offset_y(vc), xres,
++			fbcondecor_offset_y(info, vc), xres,
 +			color_index
 +		);
 +		// Left margin
 +		fbcondecor_fill(
 +			info, vc,
-+			fbcondecor_offset_y(vc), 0,
-+			vc_height, fbcondecor_offset_x(vc),
++			fbcondecor_offset_y(info, vc), 0,
++			vc_height, fbcondecor_offset_x(info, vc),
 +			color_index
 +		);
 +		// Right margin
 +		fbcondecor_fill(
 +			info, vc,
-+			fbcondecor_offset_y(vc),
-+			fbcondecor_offset_x(vc) + vc_width,
++			fbcondecor_offset_y(info, vc),
++			fbcondecor_offset_x(info, vc) + vc_width,
 +			vc_height,
-+			xres - fbcondecor_offset_x(vc) - vc_width,
++			xres - fbcondecor_offset_x(info, vc) - vc_width,
 +			color_index
 +		);
 +	}
 +	// Bottom margin
 +	fbcondecor_fill(
 +		info, vc,
-+		fbcondecor_offset_y(vc) + vc_height, 0,
-+		yres - fbcondecor_offset_y(vc) - vc_height, xres,
++		fbcondecor_offset_y(info, vc) + vc_height, 0,
++		yres - fbcondecor_offset_y(info, vc) - vc_height, xres,
 +		color_index
 +	);
 +}
@@ -906,9 +973,10 @@ diff -ruN oldlinux/drivers/video/fbdev/core/cfbcondecor.c newlinux/drivers/video
 +		);
 +	}
 +}
-diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev/core/fbcon.c
---- oldlinux/drivers/video/fbdev/core/fbcon.c	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/fbcon.c	2026-05-11 06:58:36.208365432 +0200
+diff --git a/drivers/video/fbdev/core/fbcon.c b/drivers/video/fbdev/core/fbcon.c
+index 666261ae5..5240057d3 100644
+--- a/drivers/video/fbdev/core/fbcon.c
++++ b/drivers/video/fbdev/core/fbcon.c
 @@ -81,8 +81,10 @@
  #include <linux/uaccess.h>
  #include <linux/vga_switcheroo.h>
@@ -920,7 +988,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  #include "fbcon_rotate.h"
  #include "fb_internal.h"
  
-@@ -131,6 +133,10 @@
+@@ -131,6 +133,10 @@ static struct fb_info *fbcon_info_from_console(int console)
  	return fbcon_registered_fb[fb];
  }
  
@@ -931,7 +999,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  static int logo_lines;
  /* logo_shown is an index to vc_cons when >= 0; otherwise follows FBCON_LOGO
     enums.  */
-@@ -155,6 +161,7 @@
+@@ -155,6 +161,7 @@ static inline void fbcon_map_override(void)
  }
  #endif /* CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY */
  
@@ -939,7 +1007,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  #ifdef CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
  static bool deferred_takeover = true;
  #else
-@@ -254,6 +261,12 @@
+@@ -254,6 +261,12 @@ static void fbcon_rotate_all(struct fb_info *info, u32 rotate)
  
  	fbcon_set_all_vcs(info);
  }
@@ -952,7 +1020,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  #else
  static inline void fbcon_set_rotation(struct fb_info *info)
  {
-@@ -271,6 +284,10 @@
+@@ -271,6 +284,10 @@ static void fbcon_rotate_all(struct fb_info *info, u32 rotate)
  {
  	return;
  }
@@ -963,7 +1031,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  #endif /* CONFIG_FRAMEBUFFER_CONSOLE_ROTATION */
  
  static void fbcon_set_bitops(struct fbcon_par *par)
-@@ -1022,11 +1039,17 @@
+@@ -1022,11 +1039,17 @@ static const char *fbcon_startup(void)
  		vc->vc_font.data = (void *)(p->fontdata = font->data);
  		vc->vc_font.charcount = font->charcount;
  	}
@@ -971,7 +1039,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
 -	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
 +	
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++	if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +		cols = vc->vc_fbcondecor_geometry->width;
 +		rows = vc->vc_fbcondecor_geometry->height;
 +	} else {
@@ -984,7 +1052,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	vc_resize(vc, cols, rows);
  
  	pr_debug("mode:   %s\n", info->fix.id);
-@@ -1061,7 +1084,7 @@
+@@ -1061,7 +1084,7 @@ static void fbcon_init(struct vc_data *vc, bool init)
  		logo_shown = FBCON_LOGO_DONTSHOW;
  
  	if (vc != svc || logo_shown == FBCON_LOGO_DONTSHOW ||
@@ -993,13 +1061,13 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  		logo = 0;
  
  	if (var_to_display(p, &info->var, info))
-@@ -1130,8 +1153,13 @@
+@@ -1130,8 +1153,13 @@ static void fbcon_init(struct vc_data *vc, bool init)
  
  	cols = vc->vc_cols;
  	rows = vc->vc_rows;
 -	new_cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -	new_rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++	if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +		new_cols = vc->vc_fbcondecor_geometry->width;
 +		new_rows = vc->vc_fbcondecor_geometry->height;
 +	} else {
@@ -1009,7 +1077,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	new_cols /= vc->vc_font.width;
  	new_rows /= vc->vc_font.height;
  
-@@ -1340,10 +1368,11 @@
+@@ -1340,10 +1368,11 @@ static void fbcon_putcs(struct vc_data *vc, const u16 *s, unsigned int count,
  	struct fbcon_display *p = &fb_display[vc->vc_num];
  	struct fbcon_par *par = info->fbcon_par;
  
@@ -1024,7 +1092,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  }
  
  static void fbcon_clear_margins(struct vc_data *vc, int bottom_only)
-@@ -1351,8 +1380,13 @@
+@@ -1351,8 +1380,13 @@ static void fbcon_clear_margins(struct vc_data *vc, int bottom_only)
  	struct fb_info *info = fbcon_info_from_console(vc->vc_num);
  	struct fbcon_par *par = info->fbcon_par;
  
@@ -1039,13 +1107,13 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  }
  
  static void fbcon_cursor(struct vc_data *vc, bool enable)
-@@ -1440,8 +1474,13 @@
+@@ -1440,8 +1474,13 @@ static void fbcon_set_disp(struct fb_info *info, struct fb_var_screeninfo *var,
  	if (!*vc->uni_pagedict_loc)
  		con_copy_unimap(vc, svc);
  
 -	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++	if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +		cols = vc->vc_fbcondecor_geometry->width;
 +		rows = vc->vc_fbcondecor_geometry->height;
 +	} else {
@@ -1055,7 +1123,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	cols /= vc->vc_font.width;
  	rows /= vc->vc_font.height;
  	ret = vc_resize(vc, cols, rows);
-@@ -1754,6 +1793,7 @@
+@@ -1754,6 +1793,7 @@ static void fbcon_bmove_rec(struct vc_data *vc, struct fbcon_display *p, int sy,
  		}
  		return;
  	}
@@ -1063,7 +1131,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	par->bitops->bmove(vc, info, real_y(p, sy), sx, real_y(p, dy), dx,
  			     height, width);
  }
-@@ -1803,6 +1843,8 @@
+@@ -1803,6 +1843,8 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
  	case SM_UP:
  		if (count > vc->vc_rows)	/* Maximum realistic size */
  			count = vc->vc_rows;
@@ -1072,7 +1140,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  		switch (fb_scrollmode(p)) {
  		case SCROLL_MOVE:
  			fbcon_redraw_blit(vc, info, p, t, b - t - count,
-@@ -1891,6 +1933,8 @@
+@@ -1891,6 +1933,8 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
  	case SM_DOWN:
  		if (count > vc->vc_rows)	/* Maximum realistic size */
  			count = vc->vc_rows;
@@ -1081,23 +1149,30 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  		switch (fb_scrollmode(p)) {
  		case SCROLL_MOVE:
  			fbcon_redraw_blit(vc, info, p, b - 1, b - t - count,
-@@ -2074,8 +2118,13 @@
- 	var.yres = virt_h * virt_fh;
- 	x_diff = info->var.xres - var.xres;
- 	y_diff = info->var.yres - var.yres;
--	if (x_diff < 0 || x_diff > virt_fw ||
--	    y_diff < 0 || y_diff > virt_fh) {
-+	if (
-+		(x_diff < 0 || x_diff > virt_fw || y_diff < 0 || y_diff > virt_fh)
-+		&& (
-+			!fbcondecor_initialized_state ||
-+			(!vc->vc_fbcondecor_geometry && !vc->vc_fbcondecor_image)
-+		)
-+	) {
- 		const struct fb_videomode *mode;
+@@ -2066,6 +2110,22 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
+ 			return -EINVAL;
+ 	}
  
- 		pr_debug("attempting resize %ix%i\n", var.xres, var.yres);
-@@ -2101,6 +2150,31 @@
++	if (fbcondecor_active(info, vc)) {
++		/* never change the video mode, the console has to fit in it */
++		struct fbcondecor_geometry *g = fbcondecor_geometry(info, vc);
++		u32 area_w = g ? g->width :
++			FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
++		u32 area_h = g ? g->height :
++			FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++
++		if (width > area_w / vc->vc_font.width ||
++		    height > area_h / vc->vc_font.height)
++			return -EINVAL;
++
++		updatescrollmode(p, info, vc);
++		return 0;
++	}
++
+ 	virt_w = FBCON_SWAP(par->rotate, width, height);
+ 	virt_h = FBCON_SWAP(par->rotate, height, width);
+ 	virt_fw = FBCON_SWAP(par->rotate, vc->vc_font.width, vc->vc_font.height);
+@@ -2101,6 +2161,31 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
  	return 0;
  }
  
@@ -1129,7 +1204,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  static bool fbcon_switch(struct vc_data *vc)
  {
  	struct fb_info *info, *old_info = NULL;
-@@ -2111,6 +2185,9 @@
+@@ -2111,6 +2196,9 @@ static bool fbcon_switch(struct vc_data *vc)
  
  	info = fbcon_info_from_console(vc->vc_num);
  	par = info->fbcon_par;
@@ -1139,7 +1214,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  
  	if (logo_shown >= 0) {
  		struct vc_data *conp2 = vc_cons[logo_shown].d;
-@@ -2121,9 +2198,6 @@
+@@ -2121,9 +2209,6 @@ static bool fbcon_switch(struct vc_data *vc)
  		logo_shown = FBCON_LOGO_CANSHOW;
  	}
  
@@ -1149,7 +1224,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	/*
  	 * FIXME: If we have multiple fbdev's loaded, we need to
  	 * update all info->currcon.  Perhaps, we can place this
-@@ -2162,11 +2236,10 @@
+@@ -2162,11 +2247,10 @@ static bool fbcon_switch(struct vc_data *vc)
  					"unhandled fb_set_par error, "
  					"error code %d\n", ret);
  		}
@@ -1162,7 +1237,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	if (!fbcon_is_active(vc, info) || par->blank_state != FB_BLANK_UNBLANK)
  		fbcon_del_cursor_work(info);
  	else
-@@ -2210,6 +2283,44 @@
+@@ -2210,6 +2294,44 @@ static bool fbcon_switch(struct vc_data *vc)
  		par->var.xoffset = par->var.yoffset = p->yscroll = 0;
  		par->bitops->update_start(info);
  	}
@@ -1207,7 +1282,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  
  	fbcon_set_palette(vc, color_table);
  	fbcon_clear_margins(vc, 0);
-@@ -2268,8 +2379,9 @@
+@@ -2268,8 +2390,9 @@ static bool fbcon_blank(struct vc_data *vc, enum vesa_blank_mode blank,
  			fbcon_cursor(vc, !blank);
  			par->cursor_flash = (!blank);
  
@@ -1218,7 +1293,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  		}
  
  		if (!blank)
-@@ -2438,15 +2550,23 @@
+@@ -2438,15 +2561,23 @@ static int fbcon_do_set_font(struct vc_data *vc, int w, int h, int charcount,
  		set_vc_hi_font(vc, true);
  
  	if (resize) {
@@ -1228,7 +1303,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
 -		cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
 +		info->var.xoffset = info->var.yoffset = p->yscroll = 0;
-+		if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++		if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +			cols = vc->vc_fbcondecor_geometry->width;
 +			rows = vc->vc_fbcondecor_geometry->height;
 +		} else {
@@ -1245,43 +1320,34 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	} else if (con_is_visible(vc)
  		   && vc->vc_mode == KD_TEXT) {
  		fbcon_clear_margins(vc, 0);
-@@ -2685,7 +2805,17 @@
+@@ -2685,7 +2816,14 @@ static void fbcon_modechanged(struct fb_info *info)
  		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
  		cols /= vc->vc_font.width;
  		rows /= vc->vc_font.height;
--		vc_resize(vc, cols, rows);
 +
-+		if (!fbcondecor_active(info, vc)) {
-+			vc_resize(vc, cols, rows);
-+		} else {
-+			if (vc->vc_fbcondecor_geometry) kfree(vc->vc_fbcondecor_geometry);
-+			vc->vc_fbcondecor_geometry = NULL;
-+			if (vc->vc_fbcondecor_image) vfree(vc->vc_fbcondecor_image);
-+			vc->vc_fbcondecor_image = NULL;
-+			vc_resize(vc, cols, rows);
-+		}
++		/* decorations do not survive a mode change */
++		kfree(vc->vc_fbcondecor_geometry);
++		vc->vc_fbcondecor_geometry = NULL;
++		vfree(vc->vc_fbcondecor_image);
++		vc->vc_fbcondecor_image = NULL;
+ 		vc_resize(vc, cols, rows);
 +
  		updatescrollmode(p, info, vc);
  		scrollback_max = 0;
  		scrollback_current = 0;
-@@ -2728,7 +2858,15 @@
+@@ -2728,6 +2866,11 @@ static void fbcon_set_all_vcs(struct fb_info *info)
  		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
  		cols /= vc->vc_font.width;
  		rows /= vc->vc_font.height;
--		vc_resize(vc, cols, rows);
-+		if (!fbcondecor_active(info, vc))
-+			vc_resize(vc, cols, rows);
-+		else {
-+			if (vc->vc_fbcondecor_geometry) kfree(vc->vc_fbcondecor_geometry);
-+			vc->vc_fbcondecor_geometry = NULL;
-+			if (vc->vc_fbcondecor_image) vfree(vc->vc_fbcondecor_image);
-+			vc->vc_fbcondecor_image = NULL;
-+			vc_resize(vc, cols, rows);
-+		}
++		/* decorations do not survive a mode change */
++		kfree(vc->vc_fbcondecor_geometry);
++		vc->vc_fbcondecor_geometry = NULL;
++		vfree(vc->vc_fbcondecor_image);
++		vc->vc_fbcondecor_image = NULL;
+ 		vc_resize(vc, cols, rows);
  	}
  
- 	if (fg != -1)
-@@ -3123,6 +3261,10 @@
+@@ -3123,6 +3266,10 @@ void fbcon_get_requirement(struct fb_info *info,
  			caps->len = vc->vc_font.charcount;
  		}
  	}
@@ -1292,7 +1358,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  }
  
  int fbcon_set_con2fb_map_ioctl(void __user *argp)
-@@ -3396,6 +3538,7 @@
+@@ -3396,6 +3543,7 @@ void __init fb_console_init(void)
  		con2fb_map[i] = -1;
  
  	fbcon_start();
@@ -1300,9 +1366,10 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon.c newlinux/drivers/video/fbdev
  	console_unlock();
  }
  
-diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/fbdev/core/fbcon_ccw.c
---- oldlinux/drivers/video/fbdev/core/fbcon_ccw.c	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/fbcon_ccw.c	2026-05-11 00:40:10.845858024 +0200
+diff --git a/drivers/video/fbdev/core/fbcon_ccw.c b/drivers/video/fbdev/core/fbcon_ccw.c
+index 2f394b5a1..8db8edf07 100644
+--- a/drivers/video/fbdev/core/fbcon_ccw.c
++++ b/drivers/video/fbdev/core/fbcon_ccw.c
 @@ -17,6 +17,7 @@
  #include <asm/types.h>
  #include "fbcon.h"
@@ -1311,7 +1378,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/f
  
  /*
   * Rotation 270 degrees
-@@ -63,6 +64,13 @@
+@@ -63,6 +64,13 @@ static void ccw_update_attr(u8 *dst, u8 *src, int attribute,
  static void ccw_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  		     int sx, int dy, int dx, int height, int width)
  {
@@ -1325,7 +1392,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/f
  	struct fbcon_par *par = info->fbcon_par;
  	struct fb_copyarea area;
  	u32 vyres = GETVYRES(par->p, info);
-@@ -80,6 +88,10 @@
+@@ -80,6 +88,10 @@ static void ccw_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  static void ccw_clear(struct vc_data *vc, struct fb_info *info, int sy,
  		     int sx, int height, int width, int fg, int bg)
  {
@@ -1336,7 +1403,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/f
  	struct fbcon_par *par = info->fbcon_par;
  	struct fb_fillrect region;
  	u32 vyres = GETVYRES(par->p, info);
-@@ -129,6 +141,10 @@
+@@ -129,6 +141,10 @@ static void ccw_putcs(struct vc_data *vc, struct fb_info *info,
  		      const unsigned short *s, int count, int yy, int xx,
  		      int fg, int bg)
  {
@@ -1347,7 +1414,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/f
  	struct fb_image image;
  	struct fbcon_par *par = info->fbcon_par;
  	u32 width = (vc->vc_font.height + 7)/8;
-@@ -190,6 +206,10 @@
+@@ -190,6 +206,10 @@ static void ccw_putcs(struct vc_data *vc, struct fb_info *info,
  static void ccw_clear_margins(struct vc_data *vc, struct fb_info *info,
  			      int color, int bottom_only)
  {
@@ -1358,7 +1425,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/f
  	unsigned int cw = vc->vc_font.width;
  	unsigned int ch = vc->vc_font.height;
  	unsigned int rw = info->var.yres - (vc->vc_cols*cw);
-@@ -220,6 +240,10 @@
+@@ -220,6 +240,10 @@ static void ccw_clear_margins(struct vc_data *vc, struct fb_info *info,
  static void ccw_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
  		       int fg, int bg)
  {
@@ -1369,9 +1436,10 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ccw.c newlinux/drivers/video/f
  	struct fb_cursor cursor;
  	struct fbcon_par *par = info->fbcon_par;
  	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
-diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_cw.c newlinux/drivers/video/fbdev/core/fbcon_cw.c
---- oldlinux/drivers/video/fbdev/core/fbcon_cw.c	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/fbcon_cw.c	2026-05-11 00:39:53.527158547 +0200
+diff --git a/drivers/video/fbdev/core/fbcon_cw.c b/drivers/video/fbdev/core/fbcon_cw.c
+index 3c3ad3471..d59b39f08 100644
+--- a/drivers/video/fbdev/core/fbcon_cw.c
++++ b/drivers/video/fbdev/core/fbcon_cw.c
 @@ -17,6 +17,7 @@
  #include <asm/types.h>
  #include "fbcon.h"
@@ -1380,7 +1448,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_cw.c newlinux/drivers/video/fb
  
  /*
   * Rotation 90 degrees
-@@ -48,6 +49,13 @@
+@@ -48,6 +49,13 @@ static void cw_update_attr(u8 *dst, u8 *src, int attribute,
  static void cw_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  		     int sx, int dy, int dx, int height, int width)
  {
@@ -1394,7 +1462,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_cw.c newlinux/drivers/video/fb
  	struct fbcon_par *par = info->fbcon_par;
  	struct fb_copyarea area;
  	u32 vxres = GETVXRES(par->p, info);
-@@ -114,6 +122,10 @@
+@@ -114,6 +122,10 @@ static void cw_putcs(struct vc_data *vc, struct fb_info *info,
  		      const unsigned short *s, int count, int yy, int xx,
  		      int fg, int bg)
  {
@@ -1405,7 +1473,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_cw.c newlinux/drivers/video/fb
  	struct fb_image image;
  	struct fbcon_par *par = info->fbcon_par;
  	u32 width = (vc->vc_font.height + 7)/8;
-@@ -173,6 +185,10 @@
+@@ -173,6 +185,10 @@ static void cw_putcs(struct vc_data *vc, struct fb_info *info,
  static void cw_clear_margins(struct vc_data *vc, struct fb_info *info,
  			     int color, int bottom_only)
  {
@@ -1416,7 +1484,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_cw.c newlinux/drivers/video/fb
  	unsigned int cw = vc->vc_font.width;
  	unsigned int ch = vc->vc_font.height;
  	unsigned int rw = info->var.yres - (vc->vc_cols*cw);
-@@ -203,6 +219,10 @@
+@@ -203,6 +219,10 @@ static void cw_clear_margins(struct vc_data *vc, struct fb_info *info,
  static void cw_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
  		      int fg, int bg)
  {
@@ -1427,10 +1495,82 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_cw.c newlinux/drivers/video/fb
  	struct fb_cursor cursor;
  	struct fbcon_par *par = info->fbcon_par;
  	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
-diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/fbdev/core/fbcondecor.c
---- oldlinux/drivers/video/fbdev/core/fbcondecor.c	1970-01-01 01:00:00.000000000 +0100
-+++ newlinux/drivers/video/fbdev/core/fbcondecor.c	2026-05-11 07:01:04.100189316 +0200
-@@ -0,0 +1,352 @@
+diff --git a/drivers/video/fbdev/core/fbcon_ud.c b/drivers/video/fbdev/core/fbcon_ud.c
+index 6fc30cad5..1994bca95 100644
+--- a/drivers/video/fbdev/core/fbcon_ud.c
++++ b/drivers/video/fbdev/core/fbcon_ud.c
+@@ -17,6 +17,7 @@
+ #include <asm/types.h>
+ #include "fbcon.h"
+ #include "fbcon_rotate.h"
++#include "fbcondecor.h"
+ 
+ /*
+  * Rotation 180 degrees
+@@ -48,6 +49,13 @@ static void ud_update_attr(u8 *dst, u8 *src, int attribute,
+ static void ud_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int dy, int dx, int height, int width)
+ {
++	if (fbcondecor_active(info, vc)) {
++		if (height == 1 && dy == sy) {
++			/* must use slower redraw bmove to keep background pic intact */
++			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
++		}
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_copyarea area;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -66,6 +74,10 @@ static void ud_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+ static void ud_clear(struct vc_data *vc, struct fb_info *info, int sy,
+ 		     int sx, int height, int width, int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear(vc, info, sy, sx, height, width, fg, bg);
++		return;
++	}
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	struct fb_fillrect region;
+ 	u32 vyres = GETVYRES(par->p, info);
+@@ -151,6 +163,10 @@ static void ud_putcs(struct vc_data *vc, struct fb_info *info,
+ 		      const unsigned short *s, int count, int yy, int xx,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_putcs(vc, info, s, count, yy, xx, fg, bg);
++		return;
++	}
+ 	struct fb_image image;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	u32 width = (vc->vc_font.width + 7)/8;
+@@ -221,6 +237,10 @@ static void ud_putcs(struct vc_data *vc, struct fb_info *info,
+ static void ud_clear_margins(struct vc_data *vc, struct fb_info *info,
+ 			     int color, int bottom_only)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_clear_margins(vc, info, color, bottom_only);
++		return;
++	}
+ 	unsigned int cw = vc->vc_font.width;
+ 	unsigned int ch = vc->vc_font.height;
+ 	unsigned int rw = info->var.xres - (vc->vc_cols*cw);
+@@ -250,6 +270,10 @@ static void ud_clear_margins(struct vc_data *vc, struct fb_info *info,
+ static void ud_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
+ 		      int fg, int bg)
+ {
++	if (fbcondecor_active(info, vc)) {
++		fbcondecor_unrotated_bit_cursor(vc, info, enable, fg, bg);
++		return;
++	}
+ 	struct fb_cursor cursor;
+ 	struct fbcon_par *par = info->fbcon_par;
+ 	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
+diff --git a/drivers/video/fbdev/core/fbcondecor.c b/drivers/video/fbdev/core/fbcondecor.c
+new file mode 100644
+index 000000000..8a121cca6
+--- /dev/null
++++ b/drivers/video/fbdev/core/fbcondecor.c
+@@ -0,0 +1,354 @@
 +/*
 + *  linux/drivers/video/fbdev/core/fbcondecor.c -- Framebuffer console
 + *                                                 decorations
@@ -1490,6 +1630,17 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +
 +	struct fb_info *info = fbcondecor_fbcon_info_from_console(vc->vc_num);
 +
++	if (!info || !info->fbcon_par) return -ENODEV;
++
++	if (
++		((command_flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY &&
++		  user_set_geometry) ||
++		 (command_flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE &&
++		  user_set_image)) &&
++		!fbcondecor_supported(info)
++	)
++		return -EINVAL;
++
 +	size_t image_size;
 +	if (check_mul_overflow(info->var.xres, info->var.yres, &image_size)) {
 +		printk(
@@ -1528,8 +1679,9 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +		);
 +		return -EINVAL;
 +	}
-+	struct fbcondecor_geometry *old_geometry = vc->vc_fbcondecor_geometry;
-+	u8 *old_image = vc->vc_fbcondecor_image;
++	/* stale ones are reported as absent, but still have to be freed */
++	struct fbcondecor_geometry *old_geometry = fbcondecor_geometry(info, vc);
++	u8 *old_image = fbcondecor_image(info, vc);
 +	u16 previous_state = old_geometry ? FBCONDECOR_STATE_FLAG_GEOMETRY : 0;
 +	previous_state |= old_image ? FBCONDECOR_STATE_FLAG_IMAGE : 0;
 +	previous_state |= (
@@ -1547,12 +1699,6 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +			sizeof(struct fbcondecor_geometry),
 +			GFP_KERNEL
 +		);
-+		int col_resolution = FBCON_SWAP(
-+			info->fbcon_par->rotate, info->var.xres, info->var.yres
-+		);
-+		int row_resolution = FBCON_SWAP(
-+			info->fbcon_par->rotate, info->var.yres, info->var.xres
-+		);
 +		if (!new_geometry) return -ENOMEM;
 +		if (copy_from_user(
 +			new_geometry,
@@ -1568,16 +1714,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +			return -EFAULT;
 +		}
 +		if (
-+			!new_geometry->width ||
-+			!new_geometry->height ||
-+			(
-+				new_geometry->offset_x +
-+				new_geometry->width > col_resolution
-+			) ||
-+			(
-+				new_geometry->offset_y +
-+				new_geometry->height > row_resolution
-+			)
++			!fbcondecor_geometry_fits(info, vc, new_geometry)
 +		) {
 +			printk(
 +				KERN_ERR
@@ -1649,7 +1786,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +	bool redraw = false;
 +	if (command_flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY) {
 +		redraw = true;
-+		if (old_geometry) kfree(old_geometry);
++		struct fbcondecor_geometry *stored = vc->vc_fbcondecor_geometry;
 +		vc->vc_fbcondecor_geometry = new_geometry;
 +		u32 cols, rows;
 +		if (vc->vc_fbcondecor_geometry) {
@@ -1667,13 +1804,22 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +		}
 +		cols /= vc->vc_font.width;
 +		rows /= vc->vc_font.height;
-+		vc_resize(vc, cols, rows);
++		int err = vc_resize(vc, cols, rows);
++		if (err) {
++			vc->vc_fbcondecor_geometry = stored;
++			kfree(new_geometry);
++			vfree(new_image);
++			return err;
++		}
++		kfree(stored);
 +	}
 +
 +	if (command_flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE) {
 +		redraw = true;
-+		if (old_image) vfree(old_image);
++		vfree(vc->vc_fbcondecor_image);
 +		vc->vc_fbcondecor_image = new_image;
++		vc->vc_fbcondecor_image_xres = fbcondecor_area_width(info);
++		vc->vc_fbcondecor_image_yres = fbcondecor_area_height(info);
 +	}
 +
 +
@@ -1712,19 +1858,15 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +		);
 +		return -EINVAL;
 +	}
++	if (cmd != FBIO_CONDECOR) return -ENOIOCTLCMD;
++
++	console_lock();
 +	if (!vc_cons_allocated(command.vc)) {
-+		printk(
-+			KERN_ERR
-+			"fbcondecor: invalid command, console "
-+			"is not allocated\n"
-+		);
++		console_unlock();
 +		return -EINVAL;
 +	}
 +	vc = vc_cons[command.vc].d;
 +
-+	if (cmd != FBIO_CONDECOR) return -ENOIOCTLCMD;
-+
-+	console_lock();
 +	int result = fbcondecor_ioctl_func(
 +		vc,
 +		command.flag,
@@ -1753,7 +1895,7 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +{
 +	if (!fbcondecor_initialized_state) return;
 +
-+	for (int i = 0; i < MAX_NR_CONSOLES && vc_cons[i].d; i++) {
++	for (int i = 0; i < MAX_NR_CONSOLES; i++) {
 +		if (vc_cons[i].d == NULL) continue;
 +		if (vc_cons[i].d->vc_fbcondecor_geometry) {
 +			kfree(vc_cons[i].d->vc_fbcondecor_geometry);
@@ -1783,10 +1925,12 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.c newlinux/drivers/video/
 +
 +	return 0;
 +}
-diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.h newlinux/drivers/video/fbdev/core/fbcondecor.h
---- oldlinux/drivers/video/fbdev/core/fbcondecor.h	1970-01-01 01:00:00.000000000 +0100
-+++ newlinux/drivers/video/fbdev/core/fbcondecor.h	2026-05-11 06:55:59.766849455 +0200
-@@ -0,0 +1,183 @@
+diff --git a/drivers/video/fbdev/core/fbcondecor.h b/drivers/video/fbdev/core/fbcondecor.h
+new file mode 100644
+index 000000000..cf2568682
+--- /dev/null
++++ b/drivers/video/fbdev/core/fbcondecor.h
+@@ -0,0 +1,247 @@
 +/*
 + *  linux/drivers/video/fbdev/core/fbcondecor.h -- Framebuffer console
 + *                                                 decoration headers
@@ -1805,6 +1949,8 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.h newlinux/drivers/video/
 +#include <linux/kd.h>
 +#include <linux/tty_port.h>
 +#include <linux/console_struct.h>
++#include <linux/fb.h>
++#include "fbcon.h"
 +
 +#ifdef CONFIG_FBCONDECOR
 +
@@ -1864,15 +2010,64 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.h newlinux/drivers/video/
 +);
 +
 +
++/*
++ * The geometry and image are set for one video mode, rotation and font, any
++ * of which can change later. Only use them while they still fit.
++ */
++static inline u32 fbcondecor_area_width(struct fb_info *info)
++{
++	return FBCON_SWAP(info->fbcon_par->rotate,
++			  info->var.xres, info->var.yres);
++}
++
++static inline u32 fbcondecor_area_height(struct fb_info *info)
++{
++	return FBCON_SWAP(info->fbcon_par->rotate,
++			  info->var.yres, info->var.xres);
++}
++
++static inline bool fbcondecor_geometry_fits(
++	struct fb_info *info, struct vc_data *vc,
++	const struct fbcondecor_geometry *g
++) {
++	/* must hold at least one character and lie inside the screen */
++	return g->width >= vc->vc_font.width &&
++	       g->height >= vc->vc_font.height &&
++	       g->offset_x + g->width <= fbcondecor_area_width(info) &&
++	       g->offset_y + g->height <= fbcondecor_area_height(info);
++}
++
++static inline struct fbcondecor_geometry *fbcondecor_geometry(
++	struct fb_info *info, struct vc_data *vc
++) {
++	struct fbcondecor_geometry *g = vc->vc_fbcondecor_geometry;
++
++	return g && fbcondecor_geometry_fits(info, vc, g) ? g : NULL;
++}
++
++static inline u8 *fbcondecor_image(struct fb_info *info, struct vc_data *vc)
++{
++	if (vc->vc_fbcondecor_image_xres != fbcondecor_area_width(info) ||
++	    vc->vc_fbcondecor_image_yres != fbcondecor_area_height(info))
++		return NULL;
++	return vc->vc_fbcondecor_image;
++}
++
++static inline bool fbcondecor_supported(struct fb_info *info)
++{
++	return info->fix.visual == FB_VISUAL_TRUECOLOR &&
++	       info->var.bits_per_pixel == 32;
++}
++
 +/* utilities */
 +static inline bool fbcondecor_active(
 +	struct fb_info *info, struct vc_data* vc
 +) {
 +	return (
 +		fbcondecor_initialized_state &&
-+		(vc->vc_fbcondecor_geometry || vc->vc_fbcondecor_image) &&
-+		info->fix.visual == FB_VISUAL_TRUECOLOR &&
-+		info->var.bits_per_pixel == 32
++		info && info->fbcon_par &&
++		fbcondecor_supported(info) &&
++		(fbcondecor_geometry(info, vc) || fbcondecor_image(info, vc))
 +	);
 +}
 +
@@ -1880,20 +2075,20 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.h newlinux/drivers/video/
 +	return ((u32*) info->pseudo_palette)[index];
 +}
 +
-+static inline u16 fbcondecor_offset_x(struct vc_data *vc) {
-+	return (
-+		vc->vc_fbcondecor_geometry ?
-+		vc->vc_fbcondecor_geometry->offset_x :
-+		0
-+	);
++static inline u16 fbcondecor_offset_x(
++	struct fb_info *info, struct vc_data *vc
++) {
++	struct fbcondecor_geometry *g = fbcondecor_geometry(info, vc);
++
++	return g ? g->offset_x : 0;
 +}
 +
-+static inline u16 fbcondecor_offset_y(struct vc_data *vc) {
-+	return (
-+		vc->vc_fbcondecor_geometry ?
-+		vc->vc_fbcondecor_geometry->offset_y :
-+		0
-+	);
++static inline u16 fbcondecor_offset_y(
++	struct fb_info *info, struct vc_data *vc
++) {
++	struct fbcondecor_geometry *g = fbcondecor_geometry(info, vc);
++
++	return g ? g->offset_y : 0;
 +}
 +
 +#else /* CONFIG_FBCONDECOR */
@@ -1963,112 +2158,30 @@ diff -ruN oldlinux/drivers/video/fbdev/core/fbcondecor.h newlinux/drivers/video/
 +	int index
 +) { return 0; }
 +
-+static inline u16 fbcondecor_offset_x(struct vc_data *vc) { return 0; }
++static inline u16 fbcondecor_offset_x(struct fb_info *info,
++	struct vc_data *vc) { return 0; }
 +
-+static inline u16 fbcondecor_offset_y(struct vc_data *vc) { return 0; }
++static inline u16 fbcondecor_offset_y(struct fb_info *info,
++	struct vc_data *vc) { return 0; }
++
++static inline struct fbcondecor_geometry *fbcondecor_geometry(
++	struct fb_info *info, struct vc_data *vc
++) { return NULL; }
++
++static inline u8 *fbcondecor_image(struct fb_info *info, struct vc_data *vc)
++{ return NULL; }
++
++static inline u32 fbcondecor_area_width(struct fb_info *info) { return 0; }
++
++static inline u32 fbcondecor_area_height(struct fb_info *info) { return 0; }
 +
 +#endif /* CONFIG_FBCONDECOR */
 +
 +#endif /* __FBCONDECOR_H */
-diff -ruN oldlinux/drivers/video/fbdev/core/fbcon_ud.c newlinux/drivers/video/fbdev/core/fbcon_ud.c
---- oldlinux/drivers/video/fbdev/core/fbcon_ud.c	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/fbcon_ud.c	2026-05-11 00:39:28.668419781 +0200
-@@ -17,6 +17,7 @@
- #include <asm/types.h>
- #include "fbcon.h"
- #include "fbcon_rotate.h"
-+#include "fbcondecor.h"
- 
- /*
-  * Rotation 180 degrees
-@@ -48,6 +49,13 @@
- static void ud_bmove(struct vc_data *vc, struct fb_info *info, int sy,
- 		     int sx, int dy, int dx, int height, int width)
- {
-+	if (fbcondecor_active(info, vc)) {
-+		if (height == 1 && dy == sy) {
-+			/* must use slower redraw bmove to keep background pic intact */
-+			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
-+		}
-+		return;
-+	}
- 	struct fbcon_par *par = info->fbcon_par;
- 	struct fb_copyarea area;
- 	u32 vyres = GETVYRES(par->p, info);
-@@ -66,6 +74,10 @@
- static void ud_clear(struct vc_data *vc, struct fb_info *info, int sy,
- 		     int sx, int height, int width, int fg, int bg)
- {
-+	if (fbcondecor_active(info, vc)) {
-+		fbcondecor_clear(vc, info, sy, sx, height, width, fg, bg);
-+		return;
-+	}
- 	struct fbcon_par *par = info->fbcon_par;
- 	struct fb_fillrect region;
- 	u32 vyres = GETVYRES(par->p, info);
-@@ -151,6 +163,10 @@
- 		      const unsigned short *s, int count, int yy, int xx,
- 		      int fg, int bg)
- {
-+	if (fbcondecor_active(info, vc)) {
-+		fbcondecor_putcs(vc, info, s, count, yy, xx, fg, bg);
-+		return;
-+	}
- 	struct fb_image image;
- 	struct fbcon_par *par = info->fbcon_par;
- 	u32 width = (vc->vc_font.width + 7)/8;
-@@ -221,6 +237,10 @@
- static void ud_clear_margins(struct vc_data *vc, struct fb_info *info,
- 			     int color, int bottom_only)
- {
-+	if (fbcondecor_active(info, vc)) {
-+		fbcondecor_clear_margins(vc, info, color, bottom_only);
-+		return;
-+	}
- 	unsigned int cw = vc->vc_font.width;
- 	unsigned int ch = vc->vc_font.height;
- 	unsigned int rw = info->var.xres - (vc->vc_cols*cw);
-@@ -250,6 +270,10 @@
- static void ud_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
- 		      int fg, int bg)
- {
-+	if (fbcondecor_active(info, vc)) {
-+		fbcondecor_unrotated_bit_cursor(vc, info, enable, fg, bg);
-+		return;
-+	}
- 	struct fb_cursor cursor;
- 	struct fbcon_par *par = info->fbcon_par;
- 	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
-diff -ruN oldlinux/drivers/video/fbdev/core/Kconfig newlinux/drivers/video/fbdev/core/Kconfig
---- oldlinux/drivers/video/fbdev/core/Kconfig	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/Kconfig	2026-05-08 14:23:34.806573010 +0200
-@@ -205,3 +205,15 @@
- 
- 	  This is particularly important to one driver, matroxfb.  If
- 	  unsure, say N.
-+
-+config FBCONDECOR
-+	bool "Support for the Framebuffer Console Decorations"
-+	depends on FRAMEBUFFER_CONSOLE=y && !FB_TILEBLITTING
-+	default n
-+	help
-+	  This option enables support for framebuffer console decorations which
-+	  makes it possible to display images in the background of the system
-+	  consoles. Refer to Documentation/fb/fbcondecor.rst for more
-+	  information.
-+
-+	  If unsure, say N.
-diff -ruN oldlinux/drivers/video/fbdev/core/Makefile newlinux/drivers/video/fbdev/core/Makefile
---- oldlinux/drivers/video/fbdev/core/Makefile	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/drivers/video/fbdev/core/Makefile	2026-05-08 14:25:39.868389730 +0200
-@@ -35,3 +35,4 @@
- obj-$(CONFIG_FB_SYSMEM_FOPS)   += fb_sys_fops.o
- obj-$(CONFIG_FB_SVGALIB)       += svgalib.o
- obj-$(CONFIG_FB_DDC)           += fb_ddc.o
-+obj-$(CONFIG_FBCONDECOR)       += fbcondecor.o cfbcondecor.o
-diff -ruN oldlinux/include/linux/console_struct.h newlinux/include/linux/console_struct.h
---- oldlinux/include/linux/console_struct.h	2026-04-30 11:13:05.000000000 +0200
-+++ newlinux/include/linux/console_struct.h	2026-05-05 09:58:22.831396245 +0200
+diff --git a/include/linux/console_struct.h b/include/linux/console_struct.h
+index d5ca85511..0f452b459 100644
+--- a/include/linux/console_struct.h
++++ b/include/linux/console_struct.h
 @@ -16,6 +16,7 @@
  #include <linux/wait.h>
  #include <linux/vt.h>
@@ -2077,18 +2190,23 @@ diff -ruN oldlinux/include/linux/console_struct.h newlinux/include/linux/console
  
  struct uni_pagedict;
  
-@@ -159,6 +160,8 @@
+@@ -159,6 +160,11 @@ struct vc_data {
  	struct uni_pagedict *uni_pagedict;
  	struct uni_pagedict **uni_pagedict_loc; /* [!] Location of uni_pagedict variable for this console */
  	u32 **vc_uni_lines;			/* unicode screen content */
 +	struct fbcondecor_geometry *vc_fbcondecor_geometry;
 +	u8 *vc_fbcondecor_image;
++	/* dimensions the image was made for, in console orientation */
++	unsigned int vc_fbcondecor_image_xres;
++	unsigned int vc_fbcondecor_image_yres;
  	u16		*vc_saved_screen;
  	u32		**vc_saved_uni_lines;
  	unsigned int	vc_saved_cols;
-diff -ruN oldlinux/include/uapi/linux/fbcondecor.h newlinux/include/uapi/linux/fbcondecor.h
---- oldlinux/include/uapi/linux/fbcondecor.h	1970-01-01 01:00:00.000000000 +0100
-+++ newlinux/include/uapi/linux/fbcondecor.h	2026-05-11 04:59:21.226218493 +0200
+diff --git a/include/uapi/linux/fbcondecor.h b/include/uapi/linux/fbcondecor.h
+new file mode 100644
+index 000000000..0f5b30b62
+--- /dev/null
++++ b/include/uapi/linux/fbcondecor.h
 @@ -0,0 +1,66 @@
 +#ifndef _UAPI_LINUX_FBCONDECOR_H
 +#define _UAPI_LINUX_FBCONDECOR_H

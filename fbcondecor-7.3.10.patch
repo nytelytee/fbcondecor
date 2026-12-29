@@ -210,7 +210,7 @@ index 0841ea851..fe247ebf8 100644
  obj-y				+= iommu/
  
 diff --git a/drivers/video/fbdev/core/Kconfig b/drivers/video/fbdev/core/Kconfig
-index 8d1993e0b..00d3d1b23 100644
+index 8d1993e0b..d33bcf281 100644
 --- a/drivers/video/fbdev/core/Kconfig
 +++ b/drivers/video/fbdev/core/Kconfig
 @@ -205,3 +205,15 @@ config FB_TILEBLITTING
@@ -239,7 +239,7 @@ index d15974759..dde792fdf 100644
  obj-$(CONFIG_FB_DDC)           += fb_ddc.o
 +obj-$(CONFIG_FBCONDECOR)       += fbcondecor.o cfbcondecor.o
 diff --git a/drivers/video/fbdev/core/bitblit.c b/drivers/video/fbdev/core/bitblit.c
-index 323a9e79a..7d4873f2e 100644
+index 323a9e79a..d930e4039 100644
 --- a/drivers/video/fbdev/core/bitblit.c
 +++ b/drivers/video/fbdev/core/bitblit.c
 @@ -18,6 +18,7 @@
@@ -250,7 +250,7 @@ index 323a9e79a..7d4873f2e 100644
  #include "fbcon_rotate.h"
  
  /*
-@@ -46,12 +47,39 @@ static void update_attr(u8 *dst, const u8 *src, int attribute, struct vc_data *v
+@@ -46,12 +47,47 @@ static void update_attr(u8 *dst, const u8 *src, int attribute, struct vc_data *v
  static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  		      int sx, int dy, int dx, int height, int width)
  {
@@ -265,7 +265,7 @@ index 323a9e79a..7d4873f2e 100644
 +	// Fbcondecor does character rendering in a loop, meanwhile this
 +	// just copies an area of the screen to a different location, so it is
 +	// definitely faster and I should prefer to do this instead if I can.
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_image) {
++	if (fbcondecor_active(info, vc) && fbcondecor_image(info, vc)) {
 +		if (height == 1 && dy == sy) {
 +			/* must use slower redraw bmove to keep background pic intact */
 +			fbcondecor_bmove_redraw(vc, info, sy, sx, dx, width);
@@ -287,14 +287,22 @@ index 323a9e79a..7d4873f2e 100644
 -	area.sy = sy * vc->vc_font.height;
 -	area.dx = dx * vc->vc_font.width;
 -	area.dy = dy * vc->vc_font.height;
-+	area.sx = sx * vc->vc_font.width + fbcondecor_offset_x(vc);
-+	area.sy = sy * vc->vc_font.height + fbcondecor_offset_y(vc);
-+	area.dx = dx * vc->vc_font.width + fbcondecor_offset_x(vc);
-+	area.dy = dy * vc->vc_font.height + fbcondecor_offset_y(vc);
++	/* the console may be larger than the screen after a mode change */
++	if (fbcondecor_active(info, vc) &&
++	    ((max(sx, dx) + width) * vc->vc_font.width +
++	     fbcondecor_offset_x(info, vc) > fbcondecor_area_width(info) ||
++	     (max(sy, dy) + height) * vc->vc_font.height +
++	     fbcondecor_offset_y(info, vc) > fbcondecor_area_height(info)))
++		return;
++
++	area.sx = sx * vc->vc_font.width + fbcondecor_offset_x(info, vc);
++	area.sy = sy * vc->vc_font.height + fbcondecor_offset_y(info, vc);
++	area.dx = dx * vc->vc_font.width + fbcondecor_offset_x(info, vc);
++	area.dy = dy * vc->vc_font.height + fbcondecor_offset_y(info, vc);
  	area.height = height * vc->vc_font.height;
  	area.width = width * vc->vc_font.width;
  
-@@ -60,7 +88,19 @@ static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
+@@ -60,7 +96,19 @@ static void bit_bmove(struct vc_data *vc, struct fb_info *info, int sy,
  
  static void bit_clear(struct vc_data *vc, struct fb_info *info, int sy,
  		      int sx, int height, int width, int fg, int bg)
@@ -315,7 +323,7 @@ index 323a9e79a..7d4873f2e 100644
  	struct fb_fillrect region;
  
  	region.color = bg;
-@@ -151,6 +191,13 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
+@@ -151,6 +199,13 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
  		      const unsigned short *s, int count, int yy, int xx,
  		      int fg, int bg)
  {
@@ -329,7 +337,7 @@ index 323a9e79a..7d4873f2e 100644
  	struct fbcon_par *par = info->fbcon_par;
  	struct fb_image image;
  	u32 vyres = GETVYRES(par->p, info);
-@@ -231,6 +278,17 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
+@@ -231,6 +286,17 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
  static void bit_clear_margins(struct vc_data *vc, struct fb_info *info,
  			      int color, int bottom_only)
  {
@@ -347,7 +355,7 @@ index 323a9e79a..7d4873f2e 100644
  	unsigned int cw = vc->vc_font.width;
  	unsigned int ch = vc->vc_font.height;
  	unsigned int rw = info->var.xres - (vc->vc_cols*cw);
-@@ -366,15 +424,32 @@ static void bit_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
+@@ -366,15 +432,32 @@ static void bit_cursor(struct vc_data *vc, struct fb_info *info, bool enable,
  	cursor.image.depth = 1;
  	cursor.rop = ROP_XOR;
  
@@ -386,10 +394,10 @@ index 323a9e79a..7d4873f2e 100644
  	struct fbcon_par *par = info->fbcon_par;
 diff --git a/drivers/video/fbdev/core/cfbcondecor.c b/drivers/video/fbdev/core/cfbcondecor.c
 new file mode 100644
-index 000000000..92489d745
+index 000000000..d20e95f7f
 --- /dev/null
 +++ b/drivers/video/fbdev/core/cfbcondecor.c
-@@ -0,0 +1,594 @@
+@@ -0,0 +1,618 @@
 +/*
 + *  linux/drivers/video/fbdev/core/cfbcondecor.c -- Framebuffer decor render
 + *                                                  functions
@@ -532,7 +540,7 @@ index 000000000..92489d745
 +static inline void fbcondecor_fill_character(
 +	u8 *destination, struct screen_draw_info destination_info,
 +	u8 *source, struct screen_draw_info source_info,
-+	u8* character, int character_height, int character_width,
++	const u8 *character, int character_height, int character_width,
 +	u32 foreground_color
 +) {
 +	destination += destination_info.start_position;
@@ -607,6 +615,13 @@ index 000000000..92489d745
 +	int height, int width, int color_index
 +) {
 +	if (!fbcondecor_initialized_state) return;
++
++	/* never draw outside the screen */
++	if (offset_x < 0 || offset_y < 0) return;
++	width = min(width, (int)fbcondecor_area_width(info) - offset_x);
++	height = min(height, (int)fbcondecor_area_height(info) - offset_y);
++	if (width <= 0 || height <= 0) return;
++
 +	struct screen_draw_info destination_draw_info = get_draw_info(
 +		info->fbcon_par->rotate,
 +		info->var.xres, info->var.yres,
@@ -622,7 +637,7 @@ index 000000000..92489d745
 +	if (
 +		!info->fbcon_par->blank_state &&
 +		color_index == vc_background_color_index &&
-+		vc->vc_fbcondecor_image
++		fbcondecor_image(info, vc)
 +	) {
 +		int image_line_length = FBCON_SWAP(
 +			info->fbcon_par->rotate,
@@ -667,12 +682,22 @@ index 000000000..92489d745
 +		info, foreground_color_index
 +	);
 +	u16 character;
-+	u8 *character_data;
++	const u8 *character_data;
 +	
 +	int vc_background_color_index = (vc->vc_def_color >> 4) & 0xf;
 +	
-+	int offset_x = column * vc->vc_font.width + fbcondecor_offset_x(vc);
-+	int offset_y = row * vc->vc_font.height + fbcondecor_offset_y(vc);
++	int offset_x = column * vc->vc_font.width + fbcondecor_offset_x(info, vc);
++	int offset_y = row * vc->vc_font.height + fbcondecor_offset_y(info, vc);
++
++	/* never draw outside the screen */
++	if (offset_x < 0 || offset_y < 0 ||
++	    offset_y + (int)vc->vc_font.height >
++	    (int)fbcondecor_area_height(info))
++		return;
++	character_count = min(character_count,
++		((int)fbcondecor_area_width(info) - offset_x) /
++		(int)vc->vc_font.width);
++	if (character_count <= 0) return;
 +	
 +	struct screen_draw_info destination_draw_info = get_draw_info(
 +		info->fbcon_par->rotate,
@@ -686,7 +711,7 @@ index 000000000..92489d745
 +	if (
 +		!info->fbcon_par->blank_state &&
 +		background_color_index == vc_background_color_index &&
-+		vc->vc_fbcondecor_image
++		fbcondecor_image(info, vc)
 +	) {
 +		int image_line_length = FBCON_SWAP(
 +			info->fbcon_par->rotate,
@@ -746,6 +771,13 @@ index 000000000..92489d745
 +
 +	vc = vc_cons[ops->currcon].d;
 +
++	/* never draw outside the screen */
++	if (cursor->image.dx + fbcondecor_offset_x(info, vc) +
++	    cursor->image.width > fbcondecor_area_width(info) ||
++	    cursor->image.dy + fbcondecor_offset_y(info, vc) +
++	    cursor->image.height > fbcondecor_area_height(info))
++		return;
++
 +	s_pitch = (cursor->image.width + 7) >> 3;
 +	dsize = s_pitch * cursor->image.height;
 +	u8* character_data = kmalloc(dsize, GFP_ATOMIC);
@@ -776,8 +808,8 @@ index 000000000..92489d745
 +	struct screen_draw_info destination_draw_info = get_draw_info(
 +		info->fbcon_par->rotate,
 +		info->var.xres, info->var.yres,
-+		cursor->image.dx + fbcondecor_offset_x(vc),
-+		cursor->image.dy + fbcondecor_offset_y(vc),
++		cursor->image.dx + fbcondecor_offset_x(info, vc),
++		cursor->image.dy + fbcondecor_offset_y(info, vc),
 +		4, info->fix.line_length
 +	);
 +	
@@ -788,7 +820,7 @@ index 000000000..92489d745
 +	u8* source = (u8*) &background_color;
 +	if (
 +		cursor->image.bg_color == vc_background_color_index &&
-+		vc->vc_fbcondecor_image
++		fbcondecor_image(info, vc)
 +	) {
 +		int image_line_length = FBCON_SWAP(
 +			info->fbcon_par->rotate,
@@ -803,8 +835,8 @@ index 000000000..92489d745
 +			FB_ROTATE_UR,
 +			// NOTE: These 2 don't matter for upright
 +			0, 0,
-+			cursor->image.dx + fbcondecor_offset_x(vc),
-+			cursor->image.dy + fbcondecor_offset_y(vc),
++			cursor->image.dx + fbcondecor_offset_x(info, vc),
++			cursor->image.dy + fbcondecor_offset_y(info, vc),
 +			4, image_line_length
 +		);
 +	}
@@ -831,9 +863,9 @@ index 000000000..92489d745
 +) {
 +	if (!fbcondecor_initialized_state) return;
 +
-+	int offset_y = start_row*vc->vc_font.height + fbcondecor_offset_y(vc);
++	int offset_y = start_row*vc->vc_font.height + fbcondecor_offset_y(info, vc);
 +	int offset_x = (
-+		start_column*vc->vc_font.width + fbcondecor_offset_x(vc)
++		start_column*vc->vc_font.width + fbcondecor_offset_x(info, vc)
 +	);
 +
 +	int height = span_rows * vc->vc_font.height;
@@ -864,31 +896,31 @@ index 000000000..92489d745
 +		fbcondecor_fill(
 +			info, vc,
 +			0, 0,
-+			fbcondecor_offset_y(vc), xres,
++			fbcondecor_offset_y(info, vc), xres,
 +			color_index
 +		);
 +		// Left margin
 +		fbcondecor_fill(
 +			info, vc,
-+			fbcondecor_offset_y(vc), 0,
-+			vc_height, fbcondecor_offset_x(vc),
++			fbcondecor_offset_y(info, vc), 0,
++			vc_height, fbcondecor_offset_x(info, vc),
 +			color_index
 +		);
 +		// Right margin
 +		fbcondecor_fill(
 +			info, vc,
-+			fbcondecor_offset_y(vc),
-+			fbcondecor_offset_x(vc) + vc_width,
++			fbcondecor_offset_y(info, vc),
++			fbcondecor_offset_x(info, vc) + vc_width,
 +			vc_height,
-+			xres - fbcondecor_offset_x(vc) - vc_width,
++			xres - fbcondecor_offset_x(info, vc) - vc_width,
 +			color_index
 +		);
 +	}
 +	// Bottom margin
 +	fbcondecor_fill(
 +		info, vc,
-+		fbcondecor_offset_y(vc) + vc_height, 0,
-+		yres - fbcondecor_offset_y(vc) - vc_height, xres,
++		fbcondecor_offset_y(info, vc) + vc_height, 0,
++		yres - fbcondecor_offset_y(info, vc) - vc_height, xres,
 +		color_index
 +	);
 +}
@@ -985,7 +1017,7 @@ index 000000000..92489d745
 +	}
 +}
 diff --git a/drivers/video/fbdev/core/fbcon.c b/drivers/video/fbdev/core/fbcon.c
-index 57ddb9502..b5f5fcbb6 100644
+index 57ddb9502..31424be19 100644
 --- a/drivers/video/fbdev/core/fbcon.c
 +++ b/drivers/video/fbdev/core/fbcon.c
 @@ -80,8 +80,10 @@
@@ -1050,7 +1082,7 @@ index 57ddb9502..b5f5fcbb6 100644
 -	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
 +	
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++	if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +		cols = vc->vc_fbcondecor_geometry->width;
 +		rows = vc->vc_fbcondecor_geometry->height;
 +	} else {
@@ -1078,7 +1110,7 @@ index 57ddb9502..b5f5fcbb6 100644
  	rows = vc->vc_rows;
 -	new_cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -	new_rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++	if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +		new_cols = vc->vc_fbcondecor_geometry->width;
 +		new_rows = vc->vc_fbcondecor_geometry->height;
 +	} else {
@@ -1124,7 +1156,7 @@ index 57ddb9502..b5f5fcbb6 100644
  
 -	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
-+	if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++	if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +		cols = vc->vc_fbcondecor_geometry->width;
 +		rows = vc->vc_fbcondecor_geometry->height;
 +	} else {
@@ -1160,23 +1192,30 @@ index 57ddb9502..b5f5fcbb6 100644
  		switch (fb_scrollmode(p)) {
  		case SCROLL_MOVE:
  			fbcon_redraw_blit(vc, info, p, b - 1, b - t - count,
-@@ -2149,8 +2193,13 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
- 	var.yres = virt_h * virt_fh;
- 	x_diff = info->var.xres - var.xres;
- 	y_diff = info->var.yres - var.yres;
--	if (x_diff < 0 || x_diff > virt_fw ||
--	    y_diff < 0 || y_diff > virt_fh) {
-+	if (
-+		(x_diff < 0 || x_diff > virt_fw || y_diff < 0 || y_diff > virt_fh)
-+		&& (
-+			!fbcondecor_initialized_state ||
-+			(!vc->vc_fbcondecor_geometry && !vc->vc_fbcondecor_image)
-+		)
-+	) {
- 		const struct fb_videomode *mode;
+@@ -2141,6 +2185,22 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
+ 			return -EINVAL;
+ 	}
  
- 		pr_debug("attempting resize %ix%i\n", var.xres, var.yres);
-@@ -2186,6 +2235,9 @@ static bool fbcon_switch(struct vc_data *vc)
++	if (fbcondecor_active(info, vc)) {
++		/* never change the video mode, the console has to fit in it */
++		struct fbcondecor_geometry *g = fbcondecor_geometry(info, vc);
++		u32 area_w = g ? g->width :
++			FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
++		u32 area_h = g ? g->height :
++			FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
++
++		if (width > area_w / vc->vc_font.width ||
++		    height > area_h / vc->vc_font.height)
++			return -EINVAL;
++
++		updatescrollmode(p, info, vc);
++		return 0;
++	}
++
+ 	virt_w = FBCON_SWAP(par->rotate, width, height);
+ 	virt_h = FBCON_SWAP(par->rotate, height, width);
+ 	virt_fw = FBCON_SWAP(par->rotate, vc->vc_font.width, vc->vc_font.height);
+@@ -2186,6 +2246,9 @@ static bool fbcon_switch(struct vc_data *vc)
  
  	info = fbcon_info_from_console(vc->vc_num);
  	par = info->fbcon_par;
@@ -1186,7 +1225,7 @@ index 57ddb9502..b5f5fcbb6 100644
  
  	if (logo_shown >= 0) {
  		struct vc_data *conp2 = vc_cons[logo_shown].d;
-@@ -2196,9 +2248,6 @@ static bool fbcon_switch(struct vc_data *vc)
+@@ -2196,9 +2259,6 @@ static bool fbcon_switch(struct vc_data *vc)
  		logo_shown = FBCON_LOGO_CANSHOW;
  	}
  
@@ -1196,7 +1235,7 @@ index 57ddb9502..b5f5fcbb6 100644
  	/*
  	 * FIXME: If we have multiple fbdev's loaded, we need to
  	 * update all info->currcon.  Perhaps, we can place this
-@@ -2237,11 +2286,10 @@ static bool fbcon_switch(struct vc_data *vc)
+@@ -2237,11 +2297,10 @@ static bool fbcon_switch(struct vc_data *vc)
  					"unhandled fb_set_par error, "
  					"error code %d\n", ret);
  		}
@@ -1209,7 +1248,7 @@ index 57ddb9502..b5f5fcbb6 100644
  	if (!fbcon_is_active(vc, info) || par->blank_state != FB_BLANK_UNBLANK)
  		fbcon_del_cursor_work(info);
  	else
-@@ -2285,7 +2333,7 @@ static bool fbcon_switch(struct vc_data *vc)
+@@ -2285,7 +2344,7 @@ static bool fbcon_switch(struct vc_data *vc)
  		par->var.xoffset = par->var.yoffset = p->yscroll = 0;
  		par->bitops->update_start(info);
  	}
@@ -1218,7 +1257,7 @@ index 57ddb9502..b5f5fcbb6 100644
  	fbcon_set_palette(vc, color_table);
  	fbcon_clear_margins(vc, 0);
  
-@@ -2343,8 +2391,9 @@ static bool fbcon_blank(struct vc_data *vc, enum vesa_blank_mode blank,
+@@ -2343,8 +2402,9 @@ static bool fbcon_blank(struct vc_data *vc, enum vesa_blank_mode blank,
  			fbcon_cursor(vc, !blank);
  			par->cursor_flash = (!blank);
  
@@ -1229,7 +1268,7 @@ index 57ddb9502..b5f5fcbb6 100644
  		}
  
  		if (!blank)
-@@ -2487,15 +2536,23 @@ static int fbcon_do_set_font(struct vc_data *vc, int w, int h, int charcount,
+@@ -2487,15 +2547,23 @@ static int fbcon_do_set_font(struct vc_data *vc, int w, int h, int charcount,
  	}
  
  	if (resize) {
@@ -1239,7 +1278,7 @@ index 57ddb9502..b5f5fcbb6 100644
 -		cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
 -		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
 +		info->var.xoffset = info->var.yoffset = p->yscroll = 0;
-+		if (fbcondecor_active(info, vc) && vc->vc_fbcondecor_geometry) {
++		if (fbcondecor_active(info, vc) && fbcondecor_geometry(info, vc)) {
 +			cols = vc->vc_fbcondecor_geometry->width;
 +			rows = vc->vc_fbcondecor_geometry->height;
 +		} else {
@@ -1256,43 +1295,34 @@ index 57ddb9502..b5f5fcbb6 100644
  	} else if (con_is_visible(vc)
  		   && vc->vc_mode == KD_TEXT) {
  		fbcon_clear_margins(vc, 0);
-@@ -2754,7 +2811,17 @@ static void fbcon_modechanged(struct fb_info *info)
+@@ -2754,7 +2822,14 @@ static void fbcon_modechanged(struct fb_info *info)
  		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
  		cols /= vc->vc_font.width;
  		rows /= vc->vc_font.height;
--		vc_resize(vc, cols, rows);
 +
-+		if (!fbcondecor_active(info, vc)) {
-+			vc_resize(vc, cols, rows);
-+		} else {
-+			if (vc->vc_fbcondecor_geometry) kfree(vc->vc_fbcondecor_geometry);
-+			vc->vc_fbcondecor_geometry = NULL;
-+			if (vc->vc_fbcondecor_image) vfree(vc->vc_fbcondecor_image);
-+			vc->vc_fbcondecor_image = NULL;
-+			vc_resize(vc, cols, rows);
-+		}
++		/* decorations do not survive a mode change */
++		kfree(vc->vc_fbcondecor_geometry);
++		vc->vc_fbcondecor_geometry = NULL;
++		vfree(vc->vc_fbcondecor_image);
++		vc->vc_fbcondecor_image = NULL;
+ 		vc_resize(vc, cols, rows);
 +
  		updatescrollmode(p, info, vc);
  		scrollback_max = 0;
  		scrollback_current = 0;
-@@ -2800,7 +2867,15 @@ static void fbcon_set_all_vcs(struct fb_info *info)
+@@ -2800,6 +2875,11 @@ static void fbcon_set_all_vcs(struct fb_info *info)
  		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
  		cols /= vc->vc_font.width;
  		rows /= vc->vc_font.height;
--		vc_resize(vc, cols, rows);
-+		if (!fbcondecor_active(info, vc))
-+			vc_resize(vc, cols, rows);
-+		else {
-+			if (vc->vc_fbcondecor_geometry) kfree(vc->vc_fbcondecor_geometry);
-+			vc->vc_fbcondecor_geometry = NULL;
-+			if (vc->vc_fbcondecor_image) vfree(vc->vc_fbcondecor_image);
-+			vc->vc_fbcondecor_image = NULL;
-+			vc_resize(vc, cols, rows);
-+		}
++		/* decorations do not survive a mode change */
++		kfree(vc->vc_fbcondecor_geometry);
++		vc->vc_fbcondecor_geometry = NULL;
++		vfree(vc->vc_fbcondecor_image);
++		vc->vc_fbcondecor_image = NULL;
+ 		vc_resize(vc, cols, rows);
  	}
  
- 	if (fg != -1)
-@@ -3193,6 +3268,10 @@ void fbcon_get_requirement(struct fb_info *info,
+@@ -3193,6 +3273,10 @@ void fbcon_get_requirement(struct fb_info *info,
  			caps->len = vc->vc_font.charcount;
  		}
  	}
@@ -1303,7 +1333,7 @@ index 57ddb9502..b5f5fcbb6 100644
  }
  
  int fbcon_set_con2fb_map_ioctl(void __user *argp)
-@@ -3466,6 +3545,7 @@ void __init fb_console_init(void)
+@@ -3466,6 +3550,7 @@ void __init fb_console_init(void)
  		con2fb_map[i] = -1;
  
  	fbcon_start();
@@ -1512,10 +1542,10 @@ index eaf08999e..375766a0a 100644
  	unsigned short charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
 diff --git a/drivers/video/fbdev/core/fbcondecor.c b/drivers/video/fbdev/core/fbcondecor.c
 new file mode 100644
-index 000000000..351f2c77c
+index 000000000..8a121cca6
 --- /dev/null
 +++ b/drivers/video/fbdev/core/fbcondecor.c
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,354 @@
 +/*
 + *  linux/drivers/video/fbdev/core/fbcondecor.c -- Framebuffer console
 + *                                                 decorations
@@ -1575,6 +1605,17 @@ index 000000000..351f2c77c
 +
 +	struct fb_info *info = fbcondecor_fbcon_info_from_console(vc->vc_num);
 +
++	if (!info || !info->fbcon_par) return -ENODEV;
++
++	if (
++		((command_flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY &&
++		  user_set_geometry) ||
++		 (command_flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE &&
++		  user_set_image)) &&
++		!fbcondecor_supported(info)
++	)
++		return -EINVAL;
++
 +	size_t image_size;
 +	if (check_mul_overflow(info->var.xres, info->var.yres, &image_size)) {
 +		printk(
@@ -1613,8 +1654,9 @@ index 000000000..351f2c77c
 +		);
 +		return -EINVAL;
 +	}
-+	struct fbcondecor_geometry *old_geometry = vc->vc_fbcondecor_geometry;
-+	u8 *old_image = vc->vc_fbcondecor_image;
++	/* stale ones are reported as absent, but still have to be freed */
++	struct fbcondecor_geometry *old_geometry = fbcondecor_geometry(info, vc);
++	u8 *old_image = fbcondecor_image(info, vc);
 +	u16 previous_state = old_geometry ? FBCONDECOR_STATE_FLAG_GEOMETRY : 0;
 +	previous_state |= old_image ? FBCONDECOR_STATE_FLAG_IMAGE : 0;
 +	previous_state |= (
@@ -1632,12 +1674,6 @@ index 000000000..351f2c77c
 +			sizeof(struct fbcondecor_geometry),
 +			GFP_KERNEL
 +		);
-+		int col_resolution = FBCON_SWAP(
-+			info->fbcon_par->rotate, info->var.xres, info->var.yres
-+		);
-+		int row_resolution = FBCON_SWAP(
-+			info->fbcon_par->rotate, info->var.yres, info->var.xres
-+		);
 +		if (!new_geometry) return -ENOMEM;
 +		if (copy_from_user(
 +			new_geometry,
@@ -1653,16 +1689,7 @@ index 000000000..351f2c77c
 +			return -EFAULT;
 +		}
 +		if (
-+			!new_geometry->width ||
-+			!new_geometry->height ||
-+			(
-+				new_geometry->offset_x +
-+				new_geometry->width > col_resolution
-+			) ||
-+			(
-+				new_geometry->offset_y +
-+				new_geometry->height > row_resolution
-+			)
++			!fbcondecor_geometry_fits(info, vc, new_geometry)
 +		) {
 +			printk(
 +				KERN_ERR
@@ -1734,7 +1761,7 @@ index 000000000..351f2c77c
 +	bool redraw = false;
 +	if (command_flag & FBCONDECOR_COMMAND_FLAG_SET_GEOMETRY) {
 +		redraw = true;
-+		if (old_geometry) kfree(old_geometry);
++		struct fbcondecor_geometry *stored = vc->vc_fbcondecor_geometry;
 +		vc->vc_fbcondecor_geometry = new_geometry;
 +		u32 cols, rows;
 +		if (vc->vc_fbcondecor_geometry) {
@@ -1752,13 +1779,22 @@ index 000000000..351f2c77c
 +		}
 +		cols /= vc->vc_font.width;
 +		rows /= vc->vc_font.height;
-+		vc_resize(vc, cols, rows);
++		int err = vc_resize(vc, cols, rows);
++		if (err) {
++			vc->vc_fbcondecor_geometry = stored;
++			kfree(new_geometry);
++			vfree(new_image);
++			return err;
++		}
++		kfree(stored);
 +	}
 +
 +	if (command_flag & FBCONDECOR_COMMAND_FLAG_SET_IMAGE) {
 +		redraw = true;
-+		if (old_image) vfree(old_image);
++		vfree(vc->vc_fbcondecor_image);
 +		vc->vc_fbcondecor_image = new_image;
++		vc->vc_fbcondecor_image_xres = fbcondecor_area_width(info);
++		vc->vc_fbcondecor_image_yres = fbcondecor_area_height(info);
 +	}
 +
 +
@@ -1797,19 +1833,15 @@ index 000000000..351f2c77c
 +		);
 +		return -EINVAL;
 +	}
++	if (cmd != FBIO_CONDECOR) return -ENOIOCTLCMD;
++
++	console_lock();
 +	if (!vc_cons_allocated(command.vc)) {
-+		printk(
-+			KERN_ERR
-+			"fbcondecor: invalid command, console "
-+			"is not allocated\n"
-+		);
++		console_unlock();
 +		return -EINVAL;
 +	}
 +	vc = vc_cons[command.vc].d;
 +
-+	if (cmd != FBIO_CONDECOR) return -ENOIOCTLCMD;
-+
-+	console_lock();
 +	int result = fbcondecor_ioctl_func(
 +		vc,
 +		command.flag,
@@ -1838,7 +1870,7 @@ index 000000000..351f2c77c
 +{
 +	if (!fbcondecor_initialized_state) return;
 +
-+	for (int i = 0; i < MAX_NR_CONSOLES && vc_cons[i].d; i++) {
++	for (int i = 0; i < MAX_NR_CONSOLES; i++) {
 +		if (vc_cons[i].d == NULL) continue;
 +		if (vc_cons[i].d->vc_fbcondecor_geometry) {
 +			kfree(vc_cons[i].d->vc_fbcondecor_geometry);
@@ -1870,10 +1902,10 @@ index 000000000..351f2c77c
 +}
 diff --git a/drivers/video/fbdev/core/fbcondecor.h b/drivers/video/fbdev/core/fbcondecor.h
 new file mode 100644
-index 000000000..b5e4883c3
+index 000000000..cf2568682
 --- /dev/null
 +++ b/drivers/video/fbdev/core/fbcondecor.h
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,247 @@
 +/*
 + *  linux/drivers/video/fbdev/core/fbcondecor.h -- Framebuffer console
 + *                                                 decoration headers
@@ -1892,6 +1924,8 @@ index 000000000..b5e4883c3
 +#include <linux/kd.h>
 +#include <linux/tty_port.h>
 +#include <linux/console_struct.h>
++#include <linux/fb.h>
++#include "fbcon.h"
 +
 +#ifdef CONFIG_FBCONDECOR
 +
@@ -1951,15 +1985,64 @@ index 000000000..b5e4883c3
 +);
 +
 +
++/*
++ * The geometry and image are set for one video mode, rotation and font, any
++ * of which can change later. Only use them while they still fit.
++ */
++static inline u32 fbcondecor_area_width(struct fb_info *info)
++{
++	return FBCON_SWAP(info->fbcon_par->rotate,
++			  info->var.xres, info->var.yres);
++}
++
++static inline u32 fbcondecor_area_height(struct fb_info *info)
++{
++	return FBCON_SWAP(info->fbcon_par->rotate,
++			  info->var.yres, info->var.xres);
++}
++
++static inline bool fbcondecor_geometry_fits(
++	struct fb_info *info, struct vc_data *vc,
++	const struct fbcondecor_geometry *g
++) {
++	/* must hold at least one character and lie inside the screen */
++	return g->width >= vc->vc_font.width &&
++	       g->height >= vc->vc_font.height &&
++	       g->offset_x + g->width <= fbcondecor_area_width(info) &&
++	       g->offset_y + g->height <= fbcondecor_area_height(info);
++}
++
++static inline struct fbcondecor_geometry *fbcondecor_geometry(
++	struct fb_info *info, struct vc_data *vc
++) {
++	struct fbcondecor_geometry *g = vc->vc_fbcondecor_geometry;
++
++	return g && fbcondecor_geometry_fits(info, vc, g) ? g : NULL;
++}
++
++static inline u8 *fbcondecor_image(struct fb_info *info, struct vc_data *vc)
++{
++	if (vc->vc_fbcondecor_image_xres != fbcondecor_area_width(info) ||
++	    vc->vc_fbcondecor_image_yres != fbcondecor_area_height(info))
++		return NULL;
++	return vc->vc_fbcondecor_image;
++}
++
++static inline bool fbcondecor_supported(struct fb_info *info)
++{
++	return info->fix.visual == FB_VISUAL_TRUECOLOR &&
++	       info->var.bits_per_pixel == 32;
++}
++
 +/* utilities */
 +static inline bool fbcondecor_active(
 +	struct fb_info *info, struct vc_data* vc
 +) {
 +	return (
 +		fbcondecor_initialized_state &&
-+		(vc->vc_fbcondecor_geometry || vc->vc_fbcondecor_image) &&
-+		info->fix.visual == FB_VISUAL_TRUECOLOR &&
-+		info->var.bits_per_pixel == 32
++		info && info->fbcon_par &&
++		fbcondecor_supported(info) &&
++		(fbcondecor_geometry(info, vc) || fbcondecor_image(info, vc))
 +	);
 +}
 +
@@ -1967,20 +2050,20 @@ index 000000000..b5e4883c3
 +	return ((u32*) info->pseudo_palette)[index];
 +}
 +
-+static inline u16 fbcondecor_offset_x(struct vc_data *vc) {
-+	return (
-+		vc->vc_fbcondecor_geometry ?
-+		vc->vc_fbcondecor_geometry->offset_x :
-+		0
-+	);
++static inline u16 fbcondecor_offset_x(
++	struct fb_info *info, struct vc_data *vc
++) {
++	struct fbcondecor_geometry *g = fbcondecor_geometry(info, vc);
++
++	return g ? g->offset_x : 0;
 +}
 +
-+static inline u16 fbcondecor_offset_y(struct vc_data *vc) {
-+	return (
-+		vc->vc_fbcondecor_geometry ?
-+		vc->vc_fbcondecor_geometry->offset_y :
-+		0
-+	);
++static inline u16 fbcondecor_offset_y(
++	struct fb_info *info, struct vc_data *vc
++) {
++	struct fbcondecor_geometry *g = fbcondecor_geometry(info, vc);
++
++	return g ? g->offset_y : 0;
 +}
 +
 +#else /* CONFIG_FBCONDECOR */
@@ -2050,15 +2133,28 @@ index 000000000..b5e4883c3
 +	int index
 +) { return 0; }
 +
-+static inline u16 fbcondecor_offset_x(struct vc_data *vc) { return 0; }
++static inline u16 fbcondecor_offset_x(struct fb_info *info,
++	struct vc_data *vc) { return 0; }
 +
-+static inline u16 fbcondecor_offset_y(struct vc_data *vc) { return 0; }
++static inline u16 fbcondecor_offset_y(struct fb_info *info,
++	struct vc_data *vc) { return 0; }
++
++static inline struct fbcondecor_geometry *fbcondecor_geometry(
++	struct fb_info *info, struct vc_data *vc
++) { return NULL; }
++
++static inline u8 *fbcondecor_image(struct fb_info *info, struct vc_data *vc)
++{ return NULL; }
++
++static inline u32 fbcondecor_area_width(struct fb_info *info) { return 0; }
++
++static inline u32 fbcondecor_area_height(struct fb_info *info) { return 0; }
 +
 +#endif /* CONFIG_FBCONDECOR */
 +
 +#endif /* __FBCONDECOR_H */
 diff --git a/include/linux/console_struct.h b/include/linux/console_struct.h
-index fe915afde..8fa1db2a8 100644
+index fe915afde..4295c35a1 100644
 --- a/include/linux/console_struct.h
 +++ b/include/linux/console_struct.h
 @@ -16,6 +16,7 @@
@@ -2069,17 +2165,20 @@ index fe915afde..8fa1db2a8 100644
  
  struct uni_pagedict;
  
-@@ -186,6 +187,8 @@ struct vc_data {
+@@ -186,6 +187,11 @@ struct vc_data {
  	struct uni_pagedict *uni_pagedict;
  	struct uni_pagedict **uni_pagedict_loc; /* [!] Location of uni_pagedict variable for this console */
  	u32 **vc_uni_lines;			/* unicode screen content */
 +	struct fbcondecor_geometry *vc_fbcondecor_geometry;
 +	u8 *vc_fbcondecor_image;
++	/* dimensions the image was made for, in console orientation */
++	unsigned int vc_fbcondecor_image_xres;
++	unsigned int vc_fbcondecor_image_yres;
  	u16		*vc_saved_screen;
  	u32		**vc_saved_uni_lines;
  	unsigned int	vc_saved_cols;
 diff --git a/include/linux/fb.h b/include/linux/fb.h
-index e9a26e823..946b55979 100644
+index e9a26e823..8fb75449b 100644
 --- a/include/linux/fb.h
 +++ b/include/linux/fb.h
 @@ -303,6 +303,10 @@ struct fb_ops {
